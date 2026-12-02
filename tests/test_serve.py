@@ -1,0 +1,300 @@
+"""Tests for serve.py. Run with: python -m unittest discover -s tests -v"""
+
+import argparse
+import http.client
+import json
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+from functools import partial
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import serve  # noqa: E402
+
+SAFARI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+EDGE = CHROME + " Edg/130.0"
+FIREFOX = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0"
+CHROME_IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0 Mobile/15E148 Safari/604.1"
+
+
+class TempDirCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+
+class EmbedderPolicyTest(unittest.TestCase):
+    def test_webkit_browsers_need_require_corp(self):
+        for agent in (SAFARI, CHROME_IOS):
+            self.assertEqual(serve.embedder_policy(agent), "require-corp", agent)
+
+    def test_other_browsers_use_credentialless(self):
+        for agent in (CHROME, EDGE, FIREFOX, ""):
+            self.assertEqual(serve.embedder_policy(agent), "credentialless", agent)
+
+
+class ReferencesTest(unittest.TestCase):
+    def test_resolves_relative_to_the_referencing_file(self):
+        body = b'import("./chunk-1.js"); fetch("../fonts/a.woff2"); x="/abs/skip.js"'
+        self.assertEqual(sorted(serve.references("assets/main.js", body)), ["assets/chunk-1.js", "fonts/a.woff2"])
+
+    def test_never_escapes_the_site_root(self):
+        self.assertEqual(serve.references("a.js", b'x="../../etc/passwd.txt"'), [])
+
+    def test_store_refuses_to_write_outside_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                serve.store(Path(tmp), "../escape.txt", b"x")
+
+
+class FakeSite:
+    """Stands in for serve.fetch with an in-memory site."""
+
+    def __init__(self, files: dict[str, bytes]):
+        self.files = files
+
+    def __call__(self, url: str):
+        rel = url[len(serve.SITE_URL):]
+        return self.files.get(rel)
+
+
+SITE = {
+    "index.html": b'<script src="./assets/app.js"></script>',
+    "assets/app.js": b'import("./chunk.js"); load("./missing.js")',
+    "assets/chunk.js": b"export default 1",
+    "_headers": b"/*",
+}
+
+
+class DownloadTest(TempDirCase):
+    def test_download_writes_files_and_a_valid_manifest(self):
+        target = self.tmp / "cache"
+        with mock.patch.object(serve, "fetch", FakeSite(SITE)):
+            serve.download_site(target)
+        self.assertTrue((target / "assets" / "chunk.js").is_file())
+        self.assertEqual(serve.verify_site_copy(target), [])
+        manifest = json.loads((target / serve.MANIFEST_NAME).read_text())
+        self.assertEqual(sorted(manifest["files"]), ["_headers", "assets/app.js", "assets/chunk.js", "index.html"])
+
+    def test_failed_update_keeps_the_existing_copy(self):
+        target = self.tmp / "cache"
+        with mock.patch.object(serve, "fetch", FakeSite(SITE)):
+            serve.download_site(target)
+        with mock.patch.object(serve, "fetch", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaises(urllib.error.URLError):
+                serve.download_site(target)
+        self.assertEqual(serve.verify_site_copy(target), [])
+        self.assertFalse((self.tmp / "cache.tmp").exists())
+        self.assertFalse((self.tmp / "cache.old").exists())
+
+    def test_update_replaces_the_existing_copy(self):
+        target = self.tmp / "cache"
+        with mock.patch.object(serve, "fetch", FakeSite(SITE)):
+            serve.download_site(target)
+        newer = {**SITE, "assets/chunk.js": b"export default 2"}
+        with mock.patch.object(serve, "fetch", FakeSite(newer)):
+            serve.download_site(target)
+        self.assertEqual((target / "assets" / "chunk.js").read_bytes(), b"export default 2")
+        self.assertFalse((self.tmp / "cache.old").exists())
+
+    def test_missing_index_is_an_error(self):
+        with mock.patch.object(serve, "fetch", FakeSite({})):
+            with self.assertRaises(RuntimeError):
+                serve.download_site(self.tmp / "cache")
+
+
+class VerifyTest(TempDirCase):
+    def make_copy(self) -> Path:
+        target = self.tmp / "cache"
+        with mock.patch.object(serve, "fetch", FakeSite(SITE)):
+            serve.download_site(target)
+        return target
+
+    def test_detects_modified_missing_and_unexpected_files(self):
+        target = self.make_copy()
+        (target / "assets" / "app.js").write_bytes(b"evil()")
+        (target / "assets" / "chunk.js").unlink()
+        (target / "extra.js").write_bytes(b"x")
+        problems = serve.verify_site_copy(target)
+        self.assertIn("modified: assets/app.js", problems)
+        self.assertIn("missing: assets/chunk.js", problems)
+        self.assertIn("unexpected: extra.js", problems)
+
+    def test_a_copy_without_a_manifest_is_rejected(self):
+        target = self.make_copy()
+        (target / serve.MANIFEST_NAME).unlink()
+        self.assertEqual(len(serve.verify_site_copy(target)), 1)
+
+    def test_resolve_directory_refuses_a_tampered_cache(self):
+        target = self.make_copy()
+        (target / "index.html").write_bytes(b"tampered")
+        args = argparse.Namespace(dir=None, update=False)
+        with mock.patch.object(serve, "SITE_CACHE", target), mock.patch.object(serve, "LOCAL_BUILD", self.tmp / "nodist"):
+            with self.assertRaises(SystemExit) as raised:
+                serve.resolve_directory(args)
+        self.assertIn("does not match its manifest", str(raised.exception))
+
+
+class ResolveDirectoryTest(TempDirCase):
+    def test_update_failure_exits_with_a_message_instead_of_a_traceback(self):
+        args = argparse.Namespace(dir=None, update=True)
+        with mock.patch.object(serve, "download_site", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaises(SystemExit) as raised:
+                serve.resolve_directory(args)
+        self.assertIn("could not update", str(raised.exception))
+
+    def test_stale_build_prints_a_warning(self):
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "src").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("old")
+        time.sleep(0.05)
+        (self.tmp / "src" / "main.tsx").write_text("new")
+        with mock.patch.object(serve, "ROOT", self.tmp), mock.patch("sys.stderr") as stderr:
+            serve.warn_if_build_is_stale(self.tmp / "dist")
+        self.assertIn("npm run build", "".join(call.args[0] for call in stderr.write.call_args_list))
+
+    def test_fresh_build_prints_nothing(self):
+        (self.tmp / "src").mkdir()
+        (self.tmp / "src" / "main.tsx").write_text("old")
+        time.sleep(0.05)
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("new")
+        with mock.patch.object(serve, "ROOT", self.tmp), mock.patch("sys.stderr") as stderr:
+            serve.warn_if_build_is_stale(self.tmp / "dist")
+        stderr.write.assert_not_called()
+
+
+class RunningServer:
+    def __init__(self, directory: Path, cert: tuple[str, str] | None = None, host: str = "127.0.0.1"):
+        handler = partial(serve.Handler, directory=str(directory))
+        self.server = serve.make_server(host, 0, handler)
+        if cert:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*cert)
+            self.server.ssl_context = context
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class ServerTest(TempDirCase):
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "index.html").write_text("<h1>hi</h1>")
+        (self.tmp / "app.wasm").write_bytes(b"\0asm")
+
+    def get(self, port: int, path: str = "/", agent: str = CHROME):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", path, headers={"User-Agent": agent})
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response, body
+
+    def test_isolation_headers_depend_on_the_browser(self):
+        with RunningServer(self.tmp) as running:
+            response, body = self.get(running.port, "/", CHROME)
+            self.assertEqual(body, b"<h1>hi</h1>")
+            self.assertEqual(response.getheader("Cross-Origin-Opener-Policy"), "same-origin")
+            self.assertEqual(response.getheader("Cross-Origin-Embedder-Policy"), "credentialless")
+            self.assertEqual(self.get(running.port, "/", SAFARI)[0].getheader("Cross-Origin-Embedder-Policy"), "require-corp")
+
+    def test_wasm_mime_type(self):
+        with RunningServer(self.tmp) as running:
+            self.assertEqual(self.get(running.port, "/app.wasm")[0].getheader("Content-Type"), "application/wasm")
+
+    def test_keep_alive_serves_several_requests_on_one_connection(self):
+        with RunningServer(self.tmp) as running:
+            conn = http.client.HTTPConnection("127.0.0.1", running.port, timeout=5)
+            for _ in range(3):
+                conn.request("GET", "/")
+                response = conn.getresponse()
+                self.assertEqual(response.read(), b"<h1>hi</h1>")
+            conn.close()
+
+    def test_path_traversal_is_not_served(self):
+        secret = self.tmp.parent / "serve-test-secret.txt"
+        secret.write_text("secret")
+        self.addCleanup(secret.unlink)
+        with RunningServer(self.tmp) as running:
+            conn = http.client.HTTPConnection("127.0.0.1", running.port, timeout=5)
+            conn.request("GET", "/../serve-test-secret.txt")
+            self.assertNotEqual(conn.getresponse().read(), b"secret")
+            conn.close()
+
+    def test_binding_a_port_that_is_in_use_fails(self):
+        with RunningServer(self.tmp) as running:
+            with self.assertRaises(OSError):
+                serve.make_server("127.0.0.1", running.port, partial(serve.Handler, directory=str(self.tmp)))
+
+    def test_ipv6_loopback(self):
+        try:
+            running = RunningServer(self.tmp, host="::1")
+        except OSError:
+            self.skipTest("IPv6 loopback is not available")
+        with running:
+            conn = http.client.HTTPConnection("::1", running.port, timeout=5)
+            conn.request("GET", "/")
+            self.assertEqual(conn.getresponse().status, 200)
+            conn.close()
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is needed to create a test certificate")
+class TlsTest(TempDirCase):
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "index.html").write_text("secure")
+        self.cert, self.key = str(self.tmp / "cert.pem"), str(self.tmp / "key.pem")
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", self.key, "-out", self.cert,
+             "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+            check=True, capture_output=True,
+        )
+        self.context = ssl.create_default_context(cafile=self.cert)
+
+    def fetch(self, port: int) -> bytes:
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=self.context)
+        conn.request("GET", "/")
+        body = conn.getresponse().read()
+        conn.close()
+        return body
+
+    def test_https_serves_the_page(self):
+        with RunningServer(self.tmp, cert=(self.cert, self.key)) as running:
+            self.assertEqual(self.fetch(running.port), b"secure")
+
+    def test_a_silent_client_does_not_block_other_connections(self):
+        with RunningServer(self.tmp, cert=(self.cert, self.key)) as running:
+            stalled = socket.create_connection(("127.0.0.1", running.port))  # connects, never starts the handshake
+            self.addCleanup(stalled.close)
+            started = time.monotonic()
+            self.assertEqual(self.fetch(running.port), b"secure")
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_plain_http_probe_does_not_break_the_server(self):
+        with RunningServer(self.tmp, cert=(self.cert, self.key)) as running:
+            probe = socket.create_connection(("127.0.0.1", running.port))
+            probe.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            probe.close()
+            self.assertEqual(self.fetch(running.port), b"secure")
+
+
+if __name__ == "__main__":
+    unittest.main()

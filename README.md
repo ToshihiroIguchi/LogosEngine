@@ -127,8 +127,8 @@ On the first run, `serve.py` downloads the published site into `.site-cache/` (a
 | Priority | Source | When it is used |
 |---|---|---|
 | 1 | `--dir PATH` | You pass a directory that contains `index.html` |
-| 2 | `dist/` | You built the project yourself with `npm run build` |
-| 3 | `.site-cache/` | Downloaded automatically from the published site |
+| 2 | `dist/` | You built the project yourself with `npm run build`. A warning is printed if the sources are newer than the build |
+| 3 | `.site-cache/` | Downloaded automatically from the published site and checked against a SHA-256 manifest on every start |
 
 ### Options
 | Option | Default | Description |
@@ -138,7 +138,8 @@ On the first run, `serve.py` downloads the published site into `.site-cache/` (a
 | `--cert FILE` / `--key FILE` | – | Serve over HTTPS with this PEM certificate and private key (both are required together) |
 | `--open` | off | Open the page in your default browser |
 | `--update` | off | Re-download the published site (refreshes `.site-cache/`) before serving |
-| `--dir PATH` | – | Serve a specific directory instead |
+| `--dir PATH` | – | Serve a specific directory instead (cannot be combined with `--update`) |
+| `--verbose` | off | Log every request (by default only failed requests are logged) |
 
 Examples:
 ```bash
@@ -197,6 +198,11 @@ Replace `192.168.1.20` with your own address (the one `serve.py` prints). Then o
 
 ### Notes
 - **Interrupt support (SharedArrayBuffer):** the server sends `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers so that running code can be stopped without losing variables. Browsers only honor these on `localhost` or HTTPS (see the table above).
+- **Integrity of the downloaded copy:** while downloading, `serve.py` records the SHA-256 of every file in `.site-cache/.site-manifest.json`. On each start it refuses to serve the copy if a file was modified, removed or added afterwards, and tells you to run `--update`. The manifest cannot prove that the published site itself was trustworthy at download time, so for a fully trusted setup build from source (`npm run build`) and serve `dist/`.
+- **Stale builds:** `dist/` takes priority over the downloaded copy. If any source file is newer than `dist/index.html`, a warning reminds you to rebuild. Without `dist/`, you always get the published version, not your local source changes.
+- **Safari / iOS:** WebKit does not support `Cross-Origin-Embedder-Policy: credentialless`, so for those browsers the server sends `require-corp` instead. This path is covered by unit tests only; it has not been tried in a real Safari.
+- **IPv6:** `--host ::1` or `--host ::` works; `::` also accepts IPv4 clients.
+- **Tests:** `python -m unittest discover -s tests` (or `npm run test:serve`) tests the server, download and integrity logic. The HTTPS tests need `openssl` and are skipped without it.
 - **Offline use:** after the first successful load, calculations need no server round-trips, but the browser still needs the Pyodide files from the CDN unless they are cached.
 - **Port already in use:** pass another port with `--port`.
 - **Download failed:** check your connection and proxy settings, or build locally with `npm install && npm run build` and rerun `python serve.py`.
