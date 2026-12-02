@@ -390,6 +390,11 @@ def resolve_directory(args: argparse.Namespace) -> Path:
                 "Check your internet connection, or build locally with 'npm install && npm run build'."
             )
     else:
+        if read_manifest(SITE_CACHE) is None:
+            sys.exit(
+                f"Error: {SITE_CACHE.name}/ has no integrity manifest (it was probably made by an older serve.py).\n"
+                "Run 'python serve.py --update' to download it again."
+            )
         problems = verify_site_copy(SITE_CACHE)
         if problems:
             shown = "\n".join(f"  {problem}" for problem in problems[:5])

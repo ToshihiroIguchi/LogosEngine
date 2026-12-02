@@ -145,7 +145,63 @@ class VerifyTest(TempDirCase):
         self.assertIn("does not match its manifest", str(raised.exception))
 
 
+class FetchTest(unittest.TestCase):
+    def http_error(self, code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("http://x", code, "err", {}, None)
+
+    def response(self, body: bytes):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = body
+        return response
+
+    def test_missing_files_return_none_without_retrying(self):
+        with mock.patch("urllib.request.urlopen", side_effect=self.http_error(404)) as urlopen:
+            self.assertIsNone(serve.fetch("http://x/a"))
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_server_errors_are_retried(self):
+        with mock.patch("urllib.request.urlopen", side_effect=[self.http_error(503), self.response(b"ok")]) as urlopen,                 mock.patch("time.sleep"):
+            self.assertEqual(serve.fetch("http://x/a"), b"ok")
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_persistent_failures_are_raised(self):
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")) as urlopen,                 mock.patch("time.sleep"):
+            with self.assertRaises(urllib.error.URLError):
+                serve.fetch("http://x/a")
+        self.assertEqual(urlopen.call_count, serve.FETCH_RETRIES + 1)
+
+    def test_client_errors_other_than_missing_are_not_retried(self):
+        with mock.patch("urllib.request.urlopen", side_effect=self.http_error(400)) as urlopen:
+            with self.assertRaises(urllib.error.HTTPError):
+                serve.fetch("http://x/a")
+        self.assertEqual(urlopen.call_count, 1)
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_dir_and_update_cannot_be_combined(self):
+        with mock.patch.object(sys, "argv", ["serve.py", "--dir", ".", "--update"]), mock.patch("sys.stderr"):
+            with self.assertRaises(SystemExit) as raised:
+                serve.main()
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_cert_requires_key(self):
+        with mock.patch.object(sys, "argv", ["serve.py", "--cert", "c.pem"]), mock.patch("sys.stderr"):
+            with self.assertRaises(SystemExit) as raised:
+                serve.main()
+        self.assertEqual(raised.exception.code, 2)
+
+
 class ResolveDirectoryTest(TempDirCase):
+    def test_cache_from_an_older_serve_py_asks_for_an_update(self):
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        (cache / "index.html").write_text("old")
+        args = argparse.Namespace(dir=None, update=False)
+        with mock.patch.object(serve, "SITE_CACHE", cache), mock.patch.object(serve, "LOCAL_BUILD", self.tmp / "nodist"):
+            with self.assertRaises(SystemExit) as raised:
+                serve.resolve_directory(args)
+        self.assertIn("no integrity manifest", str(raised.exception))
+
     def test_update_failure_exits_with_a_message_instead_of_a_traceback(self):
         args = argparse.Namespace(dir=None, update=True)
         with mock.patch.object(serve, "download_site", side_effect=urllib.error.URLError("offline")):
