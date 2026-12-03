@@ -1,0 +1,53 @@
+name: CI
+
+# Runs the same checks as the deploy workflow, but on pull requests too, so a broken change is
+# caught before it is merged. Nothing is deployed from here.
+on:
+  pull_request:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Engine (Python) tests
+        run: |
+          pip install sympy pytest
+          npm run test:py
+
+      - name: Server (serve.py) tests
+        run: npm run test:serve
+
+      - name: Build
+        run: npm run build
