@@ -379,6 +379,13 @@ class ResolveDirectoryTest(TempDirCase):
 NODE = shutil.which("node")
 # Skipped locally without Node, but a failure on CI, where a missing Node must not go unnoticed.
 needs_node = unittest.skipUnless(NODE or not os.environ.get("CI"), "node is needed to compare with vite.config.ts's implementation")
+
+class NodeAvailableOnCI(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("CI"), "only enforced on CI")
+    def test_node_is_installed(self):
+        self.assertTrue(NODE, "node is required on CI to compare the fingerprint implementations")
+
+
 SHARED_MODULE = serve.ROOT / "scripts" / "sourceFingerprint.mjs"
 
 
