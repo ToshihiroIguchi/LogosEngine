@@ -73,6 +73,18 @@ def embedder_policy(user_agent: str) -> str:
     return "require-corp" if webkit else "credentialless"
 
 
+def tls_failure_hint(error: Exception) -> str:
+    """A pointer for the most common reasons a client aborts the handshake."""
+    text = str(error).lower()
+    if "unknown ca" in text or "certificate unknown" in text or "bad certificate" in text:
+        return " (the client does not trust this certificate: use mkcert, or accept the warning on the device)"
+    if "http request" in text or "wrong version number" in text:
+        return " (the client used plain http:// on an https:// port)"
+    if isinstance(error, TimeoutError) or "timed out" in text:
+        return " (the client connected but did not start the handshake)"
+    return ""
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive: the app loads dozens of files
     timeout = CONNECTION_TIMEOUT
@@ -129,8 +141,11 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         request.settimeout(HANDSHAKE_TIMEOUT)
         try:
             secured = self.ssl_context.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return  # plain-HTTP probe, untrusted certificate, or a client that never finished
+        except (ssl.SSLError, OSError) as error:
+            # plain-HTTP probe, untrusted certificate, or a client that never finished
+            if Handler.verbose:
+                print(f"TLS handshake with {client_address[0]} failed: {error}{tls_failure_hint(error)}", file=sys.stderr)
+            return
         try:
             super().finish_request(secured, client_address)
         finally:
@@ -351,23 +366,37 @@ def verify_site_copy(directory: Path) -> list[str]:
     return problems
 
 
-SOURCE_ROOT_FILES = ("index.html", "package.json", "vite.config.ts")
+SOURCE_ROOT_FILES = (
+    "index.html", "package.json", "package-lock.json", "vite.config.ts",
+    "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json",
+)
 SOURCE_DIRS = ("src", "public")
 BUILD_INFO_NAME = "build-info.json"
+
+
+def is_regular_file(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def source_files(root: Path) -> list[str]:
     """Site-relative paths of the files a build is made from.
 
-    Must stay in step with ``sourceFingerprint`` in vite.config.ts: tests, caches and dotfiles are ignored.
+    Must stay in step with ``sourceFingerprint`` in vite.config.ts. Inside src/ and public/ tests,
+    caches, dotfiles and symbolic links are ignored; at the top level ``.env*`` files count too
+    because Vite reads them.
     """
-    files = [name for name in SOURCE_ROOT_FILES if (root / name).is_file()]
+    env_files = [path.name for path in root.iterdir() if path.name.startswith(".env")]
+    files = [name for name in (*SOURCE_ROOT_FILES, *env_files) if is_regular_file(root / name)]
     for folder in SOURCE_DIRS:
         for current, dirs, names in os.walk(root / folder):
-            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__") and not d.startswith(".")]
+            dirs[:] = [
+                d for d in dirs
+                if d not in ("tests", "__pycache__") and not d.startswith(".") and not (Path(current) / d).is_symlink()
+            ]
             for name in names:
-                if not name.startswith(".") and ".test." not in name:
-                    files.append((Path(current) / name).relative_to(root).as_posix())
+                path = Path(current) / name
+                if not name.startswith(".") and ".test." not in name and is_regular_file(path):
+                    files.append(path.relative_to(root).as_posix())
     return sorted(files)
 
 
@@ -400,7 +429,12 @@ def warn_if_build_is_stale(build: Path) -> None:
     (git checkout, pull) does not trigger a false alarm. Older builds without one fall back to
     comparing modification times.
     """
-    current = source_fingerprint(ROOT)
+    # This is only a courtesy: an unreadable source file must never stop the server from starting
+    try:
+        current = source_fingerprint(ROOT)
+        built = (build / "index.html").stat().st_mtime
+    except OSError:
+        return
     if current is None:
         return
     try:
@@ -417,8 +451,10 @@ def warn_if_build_is_stale(build: Path) -> None:
             )
         return
 
-    newest = newest_source_time(ROOT)
-    built = (build / "index.html").stat().st_mtime
+    try:
+        newest = newest_source_time(ROOT)
+    except OSError:
+        return
     if newest is not None and newest > built:
         fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")  # noqa: E731
         print(

@@ -2,6 +2,7 @@
 
 import argparse
 import http.client
+import io
 import json
 import os
 import shutil
@@ -281,6 +282,40 @@ class ResolveDirectoryTest(TempDirCase):
         (self.tmp / "src" / "__pycache__" / "a.pyc").write_text("x")
         self.assertEqual(self.stderr_text(build), "")
 
+    def test_lockfile_tsconfig_and_env_files_count_as_sources(self):
+        for name in ("package-lock.json", "tsconfig.json", ".env.production"):
+            with self.subTest(name=name):
+                (self.tmp / name).write_text("one")
+                build = self.make_project(stamp=True)  # stamped with the file as it is now
+                self.assertEqual(self.stderr_text(build), "")
+                (self.tmp / name).write_text("two")
+                self.assertIn("npm run build", self.stderr_text(build))
+                shutil.rmtree(self.tmp / "dist")
+                shutil.rmtree(self.tmp / "src")
+                shutil.rmtree(self.tmp / "public")
+
+    def test_other_dotfiles_in_the_project_root_are_ignored(self):
+        build = self.make_project(stamp=True)
+        (self.tmp / ".eslintrc").write_text("x")
+        self.assertEqual(self.stderr_text(build), "")
+
+    def test_symbolic_links_do_not_change_the_fingerprint(self):
+        build = self.make_project(stamp=True)
+        try:
+            os.symlink(self.tmp / "src" / "main.tsx", self.tmp / "src" / "alias.tsx")
+            os.symlink(self.tmp / "public", self.tmp / "src" / "linked-dir", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available")
+        self.assertEqual(self.stderr_text(build), "")
+
+    def test_unreadable_sources_never_stop_the_server(self):
+        build = self.make_project(stamp=True)
+        with mock.patch.object(serve, "source_fingerprint", side_effect=PermissionError("locked")):
+            self.assertEqual(self.stderr_text(build), "")
+        with mock.patch.object(serve, "source_files", side_effect=PermissionError("locked")):
+            (build / serve.BUILD_INFO_NAME).unlink()  # forces the modification time fallback
+            self.assertEqual(self.stderr_text(build), "")
+
     def test_unstamped_build_falls_back_to_modification_times(self):
         build = self.make_project(stamp=False)
         self.set_age(build / "index.html", 1000)
@@ -368,12 +403,29 @@ class ServerTest(TempDirCase):
                     client.sendall(raw)
                     reply = client.recv(2000)
                 self.assertIn(status, reply)
-            # A too long request line gets a normal HTTP response, which must carry the isolation headers
-            with socket.create_connection(("127.0.0.1", running.port), timeout=3) as client:
-                client.sendall(b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n")
-                reply = client.recv(2000)
-            self.assertTrue(reply.startswith(b"HTTP/1.1 414"), reply)
-            self.assertIn(b"Cross-Origin-Opener-Policy", reply)
+
+    def test_errors_sent_before_the_headers_are_parsed_still_carry_the_isolation_headers(self):
+        # Driven through a fake socket: a real client sending an oversized request can lose the
+        # reply to a TCP reset when the server closes with unread data.
+        class FakeSocket:
+            def __init__(self, raw):
+                self.raw, self.sent = raw, bytearray()
+
+            def makefile(self, mode, bufsize=None):
+                return io.BytesIO(self.raw)
+
+            def sendall(self, data):
+                self.sent += data
+
+            def settimeout(self, timeout):
+                pass
+
+        fake = FakeSocket(b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n")
+        with mock.patch("sys.stderr"):
+            serve.Handler(fake, ("127.0.0.1", 1), None, directory=str(self.tmp))
+        self.assertTrue(fake.sent.startswith(b"HTTP/1.1 414"), bytes(fake.sent[:60]))
+        self.assertIn(b"Cross-Origin-Opener-Policy: same-origin", fake.sent)
+        self.assertIn(b"Cross-Origin-Embedder-Policy: credentialless", fake.sent)
 
     def test_binding_a_port_that_is_in_use_fails(self):
         with RunningServer(self.tmp) as running:
@@ -430,6 +482,37 @@ class TlsTest(TempDirCase):
             probe.sendall(b"GET / HTTP/1.0\r\n\r\n")
             probe.close()
             self.assertEqual(self.fetch(running.port), b"secure")
+
+    def logged(self, stderr) -> str:
+        return "".join(call.args[0] for call in stderr.write.call_args_list)
+
+    def test_failed_handshakes_are_logged_in_verbose_mode_with_a_hint(self):
+        self.addCleanup(setattr, serve.Handler, "verbose", serve.Handler.verbose)
+        serve.Handler.verbose = True
+        with RunningServer(self.tmp, cert=(self.cert, self.key)) as running, mock.patch("sys.stderr") as stderr:
+            probe = socket.create_connection(("127.0.0.1", running.port))
+            probe.sendall(b"GET / HTTP/1.0\r\n\r\n")  # plain http:// to an https:// port
+            deadline = time.monotonic() + 5
+            while "TLS handshake" not in self.logged(stderr) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            probe.close()
+        text = self.logged(stderr)
+        self.assertIn("TLS handshake with 127.0.0.1 failed", text)
+        self.assertIn("plain http://", text)
+
+    def test_failed_handshakes_are_silent_by_default(self):
+        self.addCleanup(setattr, serve.Handler, "verbose", serve.Handler.verbose)
+        serve.Handler.verbose = False
+        with RunningServer(self.tmp, cert=(self.cert, self.key)) as running, mock.patch("sys.stderr") as stderr:
+            probe = socket.create_connection(("127.0.0.1", running.port))
+            probe.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            probe.close()
+            self.assertEqual(self.fetch(running.port), b"secure")  # the failed handshake was handled by now
+        self.assertNotIn("TLS handshake", self.logged(stderr))
+
+    def test_hint_for_an_untrusted_certificate(self):
+        error = ssl.SSLError("[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca")
+        self.assertIn("does not trust this certificate", serve.tls_failure_hint(error))
 
 
 if __name__ == "__main__":
