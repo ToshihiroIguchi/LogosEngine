@@ -432,10 +432,15 @@ class FingerprintTest(TempDirCase):
     def test_crlf_and_lf_checkouts_give_the_same_fingerprint(self):
         populate(self.tmp)
         crlf = serve.source_fingerprint(self.tmp)
-        for path in self.tmp.rglob("*"):
-            if path.is_file() and path.suffix in (".ts", ".tsx", ".html", ".json", ".svg"):
-                path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        converted = []
+        for path in self.tmp.rglob("*"):  # every text file, whatever its name: .env, dotfiles, lockfile, sources
+            data = path.read_bytes() if path.is_file() else b""
+            if b"\r\n" in data and b"\0" not in data:
+                path.write_bytes(data.replace(b"\r\n", b"\n"))
+                converted.append(path.name)
         self.assertEqual(serve.source_fingerprint(self.tmp), crlf)
+        for name in (".env", "index.html", "main.tsx", "logo.svg", "vite.config.ts"):
+            self.assertIn(name, converted)  # the test really exercised these files
 
     def test_binary_files_are_hashed_as_they_are(self):
         populate(self.tmp)

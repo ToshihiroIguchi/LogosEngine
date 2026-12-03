@@ -50,6 +50,9 @@ jobs:
           pip install sympy pytest
           npm run test:py
 
+      - name: Server (serve.py) tests
+        run: npm run test:serve
+
       - name: Build
         run: npm run build
 
