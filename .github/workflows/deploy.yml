@@ -15,8 +15,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Single deploy job since we're just building
+  # Lint and all tests, shared with the pull request workflow
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: checks
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -33,25 +37,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Unit tests
-        run: npm test
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Engine (Python) tests
-        run: |
-          pip install sympy pytest
-          npm run test:py
-
-      - name: Server (serve.py) tests
-        run: npm run test:serve
 
       - name: Build
         run: npm run build
