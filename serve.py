@@ -120,7 +120,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def log_error(self, format, *args):
         # Browsers keep idle keep-alive connections open; their timeout is routine, not an error
-        if not self.verbose and format.startswith("Request timed out"):
+        if not self.verbose and args and isinstance(args[0], TimeoutError):
             return
         super().log_error(format, *args)
 
@@ -388,6 +388,8 @@ SOURCE_ROOT_FILES = (
 )
 SOURCE_DIRS = ("src", "public")
 BUILD_INFO_NAME = "build-info.json"
+FINGERPRINT_PROBE_BYTES = 8192  # a file with a NUL byte in this prefix counts as binary
+FINGERPRINT_BINARY_MARK = b"\0"
 
 
 def is_link(path: Path) -> bool:
@@ -412,7 +414,8 @@ def is_regular_file(path: Path) -> bool:
 def source_files(root: Path) -> list[str]:
     """Site-relative paths of the files a build is made from.
 
-    Must stay in step with ``sourceFingerprint`` in vite.config.ts. Inside src/ and public/ tests,
+    Must stay in step with ``sourceFiles`` in scripts/sourceFingerprint.mjs (tests/test_serve.py
+    compares the two). Inside src/ and public/ tests,
     caches, dotfiles, symbolic links and junctions are ignored; at the top level ``.env*`` files count too
     because Vite reads them.
     """
@@ -428,17 +431,25 @@ def source_files(root: Path) -> list[str]:
                 path = Path(current) / name
                 if not name.startswith(".") and ".test." not in name and is_regular_file(path):
                     files.append(path.relative_to(root).as_posix())
-    return sorted(files)
+    return sorted(files, key=lambda rel: rel.encode("utf-8"))  # by UTF-8 bytes, like the JS side
+
+
+def read_normalized(path: Path) -> bytes:
+    """File content as hashed for the fingerprint: text files get LF line endings, binary files stay as they are."""
+    data = path.read_bytes()
+    if FINGERPRINT_BINARY_MARK in data[:FINGERPRINT_PROBE_BYTES]:
+        return data
+    return data.replace(b"\r\n", b"\n")
 
 
 def source_fingerprint(root: Path) -> str | None:
-    """SHA-256 over the build's source files (same recipe as vite.config.ts); None if there are no sources."""
+    """SHA-256 over the build's source files (same recipe as scripts/sourceFingerprint.mjs); None if there are none."""
     files = source_files(root)
     if not files:
         return None
     digest = hashlib.sha256()
     for rel in files:
-        digest.update(rel.encode("utf-8") + b"\0" + (root / rel).read_bytes() + b"\0")
+        digest.update(rel.encode("utf-8") + b"\0" + read_normalized(root / rel) + b"\0")
     return digest.hexdigest()
 
 

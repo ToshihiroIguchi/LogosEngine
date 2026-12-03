@@ -35,6 +35,15 @@ class TempDirCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
 
+def make_junction(case: unittest.TestCase, link: Path, target: Path) -> Path:
+    """Create a Windows directory junction (needs no privileges) and remove only the link afterwards."""
+    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    if result.returncode != 0:
+        case.skipTest("could not create a junction")
+    case.addCleanup(lambda: subprocess.run(["cmd", "/c", "rmdir", str(link)], capture_output=True))
+    return link
+
+
 class EmbedderPolicyTest(unittest.TestCase):
     def test_webkit_browsers_need_require_corp(self):
         for agent in (SAFARI, CHROME_IOS):
@@ -266,18 +275,13 @@ class ResolveDirectoryTest(TempDirCase):
 
     @unittest.skipUnless(sys.platform == "win32", "directory junctions exist on Windows only")
     def test_directory_junctions_do_not_change_the_fingerprint(self):
-        build = self.make_project(stamp=True)
-        result = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(self.tmp / "src" / "linked"), str(self.tmp / "public")],
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            self.skipTest("could not create a junction")
-        (self.tmp / "public" / "asset.txt").write_text("x")  # would be hashed if the junction were followed
-        self.assertTrue(serve.is_link(self.tmp / "src" / "linked"))
+        (self.tmp / "public").mkdir()
+        (self.tmp / "public" / "asset.txt").write_text("x")  # would be hashed twice if the junction were followed
+        build = self.make_project(stamp=True)  # stamped before the junction exists
+        junction = make_junction(self, self.tmp / "src" / "linked", self.tmp / "public")
+        self.assertTrue(serve.is_link(junction))
         self.assertNotIn("src/linked/asset.txt", serve.source_files(self.tmp))
-        subprocess.run(["cmd", "/c", "rmdir", str(self.tmp / "src" / "linked")], capture_output=True)  # remove the link only
-        self.assertTrue(build.exists())
+        self.assertEqual(self.stderr_text(build), "")  # the stamp still matches with the junction in place
 
     def test_regular_files_and_directories_are_not_links(self):
         (self.tmp / "a.txt").write_text("x")
@@ -372,6 +376,125 @@ class ResolveDirectoryTest(TempDirCase):
         self.assertEqual(self.stderr_text(build), "")
 
 
+NODE = shutil.which("node")
+SHARED_MODULE = serve.ROOT / "scripts" / "sourceFingerprint.mjs"
+
+
+def node_fingerprint(root: Path) -> str:
+    """The fingerprint as vite.config.ts computes it (through the shared module)."""
+    code = f"import {{ sourceFingerprint }} from {SHARED_MODULE.as_uri()!r}; console.log(sourceFingerprint(process.argv[1]))"
+    result = subprocess.run([NODE, "--input-type=module", "-e", code, "--", str(root)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result.stdout.strip()
+
+
+def node_files(root: Path) -> list[str]:
+    code = f"import {{ sourceFiles }} from {SHARED_MODULE.as_uri()!r}; console.log(JSON.stringify(sourceFiles(process.argv[1])))"
+    result = subprocess.run([NODE, "--input-type=module", "-e", code, "--", str(root)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def populate(root: Path) -> None:
+    """A project tree with every kind of file the fingerprint has a rule for."""
+    for folder in ("src/components", "src/tests", "src/__pycache__", "src/.hidden", "public"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    texts = {
+        "index.html": "<html>\r\n</html>\r\n",
+        "package.json": '{"name": "x"}\n',
+        "package-lock.json": "{}\n",
+        "vite.config.ts": "export default {}\r\n",
+        "tsconfig.json": "{}\n",
+        ".env": "A=1\r\n",
+        ".env.local": "B=2\n",
+        ".eslintrc": "ignored dotfile\n",
+        "src/main.tsx": "import 'x'\r\nconsole.log(1)\n",
+        "src/components/Button.tsx": "export {}\n",
+        "src/main.test.ts": "ignored test\n",
+        "src/tests/helper.py": "ignored\n",
+        "src/__pycache__/a.pyc": "ignored\n",
+        "src/.hidden/x.ts": "ignored\n",
+        "src/.DS_Store": "ignored\n",
+        "public/logo.svg": "<svg/>\r\n",
+        # Sorting by UTF-8 bytes differs from sorting by UTF-16 units for these three
+        "src/é.ts": "combining\n",
+        "src/ｚ.ts": "fullwidth z\n",
+        "src/\U0001d4b3.ts": "astral x\n",
+    }
+    for rel, text in texts.items():
+        (root / rel).write_bytes(text.encode("utf-8"))
+    (root / "public" / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\r\n")  # binary: CRLF must survive
+
+
+class FingerprintTest(TempDirCase):
+    def test_crlf_and_lf_checkouts_give_the_same_fingerprint(self):
+        populate(self.tmp)
+        crlf = serve.source_fingerprint(self.tmp)
+        for path in self.tmp.rglob("*"):
+            if path.is_file() and path.suffix in (".ts", ".tsx", ".html", ".json", ".svg"):
+                path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(serve.source_fingerprint(self.tmp), crlf)
+
+    def test_binary_files_are_hashed_as_they_are(self):
+        populate(self.tmp)
+        before = serve.source_fingerprint(self.tmp)
+        (self.tmp / "public" / "logo.png").write_bytes(b"\x89PNG\n\x1a\n\0\0\0\nIHDR\n")  # same bytes with LF
+        self.assertNotEqual(serve.source_fingerprint(self.tmp), before)
+
+    def test_content_changes_are_detected(self):
+        populate(self.tmp)
+        before = serve.source_fingerprint(self.tmp)
+        (self.tmp / "src" / "main.tsx").write_text("changed", encoding="utf-8")
+        self.assertNotEqual(serve.source_fingerprint(self.tmp), before)
+
+    def test_ignored_files_are_not_listed(self):
+        populate(self.tmp)
+        listed = serve.source_files(self.tmp)
+        for ignored in (".eslintrc", "src/main.test.ts", "src/tests/helper.py", "src/__pycache__/a.pyc", "src/.hidden/x.ts", "src/.DS_Store"):
+            self.assertNotIn(ignored, listed)
+        for counted in (".env", ".env.local", "package-lock.json", "tsconfig.json", "public/logo.png"):
+            self.assertIn(counted, listed)
+
+    def test_order_is_by_utf8_bytes(self):
+        populate(self.tmp)
+        listed = [name for name in serve.source_files(self.tmp) if name.startswith("src/") and not name.startswith("src/components")]
+        self.assertEqual(listed, sorted(listed, key=lambda name: name.encode("utf-8")))
+        self.assertLess(listed.index("src/ｚ.ts"), listed.index("src/\U0001d4b3.ts"))  # UTF-16 order would be the other way
+
+    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    def test_python_and_node_agree_on_a_constructed_tree(self):
+        populate(self.tmp)
+        self.assertEqual(node_files(self.tmp), serve.source_files(self.tmp))
+        self.assertEqual(node_fingerprint(self.tmp), serve.source_fingerprint(self.tmp))
+
+    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    def test_python_and_node_agree_when_links_are_present(self):
+        populate(self.tmp)
+        before = serve.source_fingerprint(self.tmp)
+        linked = False
+        try:
+            os.symlink(self.tmp / "src" / "main.tsx", self.tmp / "src" / "alias.tsx")
+            os.symlink(self.tmp / "public", self.tmp / "src" / "linked-dir", target_is_directory=True)
+            linked = True
+        except (OSError, NotImplementedError):
+            pass
+        if sys.platform == "win32":
+            make_junction(self, self.tmp / "src" / "junction", self.tmp / "public")
+            linked = True
+        if not linked:
+            self.skipTest("neither symbolic links nor junctions can be created here")
+        self.assertEqual(serve.source_fingerprint(self.tmp), before)
+        self.assertEqual(node_fingerprint(self.tmp), before)
+
+    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    def test_python_and_node_agree_on_this_repository(self):
+        # The check that keeps the two implementations from drifting apart
+        self.assertEqual(node_files(serve.ROOT), serve.source_files(serve.ROOT))
+        self.assertEqual(node_fingerprint(serve.ROOT), serve.source_fingerprint(serve.ROOT))
+
+
 class RunningServer:
     def __init__(self, directory: Path, cert: tuple[str, str] | None = None, host: str = "127.0.0.1"):
         handler = partial(serve.Handler, directory=str(directory))
@@ -447,9 +570,13 @@ class ServerTest(TempDirCase):
                 handler.log_error("Request timed out: %r", TimeoutError("timed out"))
             self.assertEqual(stderr.write.called, expected, verbose)
         serve.Handler.verbose = False
-        with mock.patch("sys.stderr") as stderr:  # other errors are always shown
+        with mock.patch("sys.stderr") as stderr:  # the decision is made on the exception type, not on the wording
+            handler.log_error("Request timeout (%r)", TimeoutError("reworded"))
+        self.assertFalse(stderr.write.called)
+        with mock.patch("sys.stderr") as stderr:  # other errors are always shown, even with similar text
+            handler.log_error("Request timed out: %s", "not an exception")
             handler.log_error("code %d, message %s", 404, "File not found")
-        self.assertTrue(stderr.write.called)
+        self.assertEqual(stderr.write.call_count, 2)
 
     def test_malformed_requests_get_an_error_response_not_a_crash(self):
         with RunningServer(self.tmp) as running:
