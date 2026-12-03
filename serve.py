@@ -31,6 +31,7 @@ import shutil
 import socket
 import socketserver
 import ssl
+import stat
 import sys
 import threading
 import time
@@ -61,6 +62,15 @@ ASSET_REF = re.compile(r"""["'(=\s]((?:\./|\.\./|/)?(?:[\w@.\-]+/)*[\w@.\-]+\.(?
 TEXT_SUFFIXES = (".html", ".js", ".mjs", ".css")
 
 DOWNLOAD_ERRORS = (urllib.error.URLError, OSError, RuntimeError, http.client.HTTPException)
+
+
+def download_failure_hint(error: BaseException) -> str:
+    """What to try after a failed download, depending on whether the network or the local disk failed."""
+    if isinstance(error, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError)):
+        return "Check your internet connection and try again."
+    if isinstance(error, RuntimeError):
+        return "The published site looks unusual; try again later."
+    return "If another serve.py is running from this folder, stop it and try again."
 
 
 def embedder_policy(user_agent: str) -> str:
@@ -107,6 +117,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Embedder-Policy", embedder_policy(headers.get("User-Agent", "") if headers else ""))
         self.send_header("Cache-Control", "no-cache")
         super().end_headers()
+
+    def log_error(self, format, *args):
+        # Browsers keep idle keep-alive connections open; their timeout is routine, not an error
+        if not self.verbose and format.startswith("Request timed out"):
+            return
+        super().log_error(format, *args)
 
     def log_request(self, code="-", size="-"):
         try:
@@ -374,15 +390,30 @@ SOURCE_DIRS = ("src", "public")
 BUILD_INFO_NAME = "build-info.json"
 
 
+def is_link(path: Path) -> bool:
+    """True for symbolic links and, on Windows, directory junctions (Node's fs reports both as links)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    reparse_tags = (
+        getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+        getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+    )
+    return getattr(info, "st_reparse_tag", 0) in reparse_tags
+
+
 def is_regular_file(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink()
+    return path.is_file() and not is_link(path)
 
 
 def source_files(root: Path) -> list[str]:
     """Site-relative paths of the files a build is made from.
 
     Must stay in step with ``sourceFingerprint`` in vite.config.ts. Inside src/ and public/ tests,
-    caches, dotfiles and symbolic links are ignored; at the top level ``.env*`` files count too
+    caches, dotfiles, symbolic links and junctions are ignored; at the top level ``.env*`` files count too
     because Vite reads them.
     """
     env_files = [path.name for path in root.iterdir() if path.name.startswith(".env")]
@@ -391,7 +422,7 @@ def source_files(root: Path) -> list[str]:
         for current, dirs, names in os.walk(root / folder):
             dirs[:] = [
                 d for d in dirs
-                if d not in ("tests", "__pycache__") and not d.startswith(".") and not (Path(current) / d).is_symlink()
+                if d not in ("tests", "__pycache__") and not d.startswith(".") and not is_link(Path(current) / d)
             ]
             for name in names:
                 path = Path(current) / name
@@ -433,7 +464,7 @@ def warn_if_build_is_stale(build: Path) -> None:
     try:
         current = source_fingerprint(ROOT)
         built = (build / "index.html").stat().st_mtime
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a file name that is not valid Unicode
         return
     if current is None:
         return
@@ -453,7 +484,7 @@ def warn_if_build_is_stale(build: Path) -> None:
 
     try:
         newest = newest_source_time(ROOT)
-    except OSError:
+    except (OSError, ValueError):
         return
     if newest is not None and newest > built:
         fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")  # noqa: E731
@@ -477,7 +508,7 @@ def resolve_directory(args: argparse.Namespace) -> Path:
         except DOWNLOAD_ERRORS as error:
             sys.exit(
                 f"Error: could not update the site ({error}).\n"
-                "Any existing copy was left untouched. Check your internet connection and try again."
+                f"Any existing copy was left untouched. {download_failure_hint(error)}"
             )
         return SITE_CACHE
 
@@ -491,7 +522,7 @@ def resolve_directory(args: argparse.Namespace) -> Path:
         except DOWNLOAD_ERRORS as error:
             sys.exit(
                 f"Error: could not download the site ({error}).\n"
-                "Check your internet connection, or build locally with 'npm install && npm run build'."
+                f"{download_failure_hint(error)} Or build locally with 'npm install && npm run build'."
             )
     else:
         if read_manifest(SITE_CACHE) is None:

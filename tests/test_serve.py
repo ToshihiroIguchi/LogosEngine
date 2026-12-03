@@ -239,12 +239,57 @@ class ResolveDirectoryTest(TempDirCase):
             with self.assertRaises(SystemExit) as raised:
                 serve.resolve_directory(args)
         self.assertIn("could not update", str(raised.exception))
+        self.assertIn("internet connection", str(raised.exception))
+
+    def test_update_failure_on_the_local_disk_does_not_blame_the_network(self):
+        args = argparse.Namespace(dir=None, update=True)
+        with mock.patch.object(serve, "download_site", side_effect=PermissionError("access denied")):
+            with self.assertRaises(SystemExit) as raised:
+                serve.resolve_directory(args)
+        self.assertIn("another serve.py", str(raised.exception))
+        self.assertNotIn("internet connection", str(raised.exception))
+
+    def test_failure_hints(self):
+        self.assertIn("internet", serve.download_failure_hint(urllib.error.URLError("x")))
+        self.assertIn("internet", serve.download_failure_hint(ConnectionResetError()))
+        self.assertIn("internet", serve.download_failure_hint(TimeoutError()))
+        self.assertIn("unusual", serve.download_failure_hint(RuntimeError("x")))
+        self.assertIn("another serve.py", serve.download_failure_hint(PermissionError()))
+
+    def test_file_names_that_are_not_valid_unicode_never_stop_the_server(self):
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "dist" / "index.html").write_text("built")
+        error = UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogates not allowed")
+        with mock.patch.object(serve, "source_fingerprint", side_effect=error), \
+                mock.patch.object(serve, "ROOT", self.tmp), mock.patch("sys.stderr"):
+            serve.warn_if_build_is_stale(self.tmp / "dist")  # must not raise
+
+    @unittest.skipUnless(sys.platform == "win32", "directory junctions exist on Windows only")
+    def test_directory_junctions_do_not_change_the_fingerprint(self):
+        build = self.make_project(stamp=True)
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(self.tmp / "src" / "linked"), str(self.tmp / "public")],
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            self.skipTest("could not create a junction")
+        (self.tmp / "public" / "asset.txt").write_text("x")  # would be hashed if the junction were followed
+        self.assertTrue(serve.is_link(self.tmp / "src" / "linked"))
+        self.assertNotIn("src/linked/asset.txt", serve.source_files(self.tmp))
+        subprocess.run(["cmd", "/c", "rmdir", str(self.tmp / "src" / "linked")], capture_output=True)  # remove the link only
+        self.assertTrue(build.exists())
+
+    def test_regular_files_and_directories_are_not_links(self):
+        (self.tmp / "a.txt").write_text("x")
+        self.assertFalse(serve.is_link(self.tmp / "a.txt"))
+        self.assertFalse(serve.is_link(self.tmp))
+        self.assertFalse(serve.is_link(self.tmp / "missing"))
 
     def make_project(self, stamp: bool) -> Path:
         """A checkout with sources and a build, optionally carrying a build-info stamp."""
-        (self.tmp / "src" / "tests").mkdir(parents=True)
-        (self.tmp / "public").mkdir()
-        (self.tmp / "dist").mkdir()
+        (self.tmp / "src" / "tests").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "public").mkdir(exist_ok=True)
+        (self.tmp / "dist").mkdir(exist_ok=True)
         (self.tmp / "index.html").write_text("<html>")
         (self.tmp / "src" / "main.tsx").write_text("main")
         (self.tmp / "dist" / "index.html").write_text("built")
@@ -290,9 +335,6 @@ class ResolveDirectoryTest(TempDirCase):
                 self.assertEqual(self.stderr_text(build), "")
                 (self.tmp / name).write_text("two")
                 self.assertIn("npm run build", self.stderr_text(build))
-                shutil.rmtree(self.tmp / "dist")
-                shutil.rmtree(self.tmp / "src")
-                shutil.rmtree(self.tmp / "public")
 
     def test_other_dotfiles_in_the_project_root_are_ignored(self):
         build = self.make_project(stamp=True)
@@ -394,6 +436,20 @@ class ServerTest(TempDirCase):
             conn.request("GET", "/../serve-test-secret.txt")
             self.assertNotEqual(conn.getresponse().read(), b"secret")
             conn.close()
+
+    def test_idle_connection_timeouts_are_logged_only_in_verbose_mode(self):
+        self.addCleanup(setattr, serve.Handler, "verbose", serve.Handler.verbose)
+        handler = serve.Handler.__new__(serve.Handler)
+        handler.client_address = ("127.0.0.1", 1)
+        for verbose, expected in ((False, False), (True, True)):
+            serve.Handler.verbose = verbose
+            with mock.patch("sys.stderr") as stderr:
+                handler.log_error("Request timed out: %r", TimeoutError("timed out"))
+            self.assertEqual(stderr.write.called, expected, verbose)
+        serve.Handler.verbose = False
+        with mock.patch("sys.stderr") as stderr:  # other errors are always shown
+            handler.log_error("code %d, message %s", 404, "File not found")
+        self.assertTrue(stderr.write.called)
 
     def test_malformed_requests_get_an_error_response_not_a_crash(self):
         with RunningServer(self.tmp) as running:
