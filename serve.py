@@ -146,7 +146,10 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)  # also accept IPv4 clients
             except (OSError, AttributeError):
                 pass
-        super().server_bind()
+        # HTTPServer.server_bind would also call socket.getfqdn(), a reverse DNS lookup that can be slow.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = self.server_address[0]
+        self.server_port = self.server_address[1]
 
     def finish_request(self, request, client_address):
         # The TLS handshake runs here, on the per-connection thread with a timeout. Doing it

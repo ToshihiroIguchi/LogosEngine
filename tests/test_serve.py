@@ -377,6 +377,8 @@ class ResolveDirectoryTest(TempDirCase):
 
 
 NODE = shutil.which("node")
+# Skipped locally without Node, but a failure on CI, where a missing Node must not go unnoticed.
+needs_node = unittest.skipUnless(NODE or not os.environ.get("CI"), "node is needed to compare with vite.config.ts's implementation")
 SHARED_MODULE = serve.ROOT / "scripts" / "sourceFingerprint.mjs"
 
 
@@ -468,13 +470,13 @@ class FingerprintTest(TempDirCase):
         self.assertEqual(listed, sorted(listed, key=lambda name: name.encode("utf-8")))
         self.assertLess(listed.index("src/ｚ.ts"), listed.index("src/\U0001d4b3.ts"))  # UTF-16 order would be the other way
 
-    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    @needs_node
     def test_python_and_node_agree_on_a_constructed_tree(self):
         populate(self.tmp)
         self.assertEqual(node_files(self.tmp), serve.source_files(self.tmp))
         self.assertEqual(node_fingerprint(self.tmp), serve.source_fingerprint(self.tmp))
 
-    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    @needs_node
     def test_python_and_node_agree_when_links_are_present(self):
         populate(self.tmp)
         before = serve.source_fingerprint(self.tmp)
@@ -493,7 +495,7 @@ class FingerprintTest(TempDirCase):
         self.assertEqual(serve.source_fingerprint(self.tmp), before)
         self.assertEqual(node_fingerprint(self.tmp), before)
 
-    @unittest.skipUnless(NODE, "node is needed to compare with vite.config.ts's implementation")
+    @needs_node
     def test_python_and_node_agree_on_this_repository(self):
         # The check that keeps the two implementations from drifting apart
         self.assertEqual(node_files(serve.ROOT), serve.source_files(serve.ROOT))

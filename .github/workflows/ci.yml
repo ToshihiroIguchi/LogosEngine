@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only superseded pull request runs are cancelled; runs on main must finish and deploy
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -47,6 +48,14 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # When called by the deploy workflow (a push), the build that was just checked is the one
+      # that gets published, so it is not built a second time.
+      - name: Upload Pages artifact
+        if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
 
   # serve.py has platform-specific code (Windows port handling and junctions), so its tests run
   # on every operating system. They need Python and Node.js only, no npm packages.
