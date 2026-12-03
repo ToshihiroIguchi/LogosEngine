@@ -51,6 +51,7 @@ MANIFEST_NAME = ".site-manifest.json"
 EXTRA_FILES = ("coi-serviceworker.js", "logo.png", "vite.svg", "_headers")  # in public/, never referenced by name
 FETCH_WORKERS = 8
 FETCH_RETRIES = 2
+RETRYABLE_CLIENT_ERRORS = (408, 429)  # timeouts and rate limits are worth another try
 MAX_SITE_FILES = 2000  # safety cap so a bad crawl cannot run away
 HANDSHAKE_TIMEOUT = 10  # seconds a TLS client may take to finish the handshake
 CONNECTION_TIMEOUT = 60  # seconds a connection may stay silent
@@ -89,7 +90,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # Cross-origin isolation enables SharedArrayBuffer (stopping running code without
         # losing variables). Browsers honor it on localhost and HTTPS only.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", embedder_policy(self.headers.get("User-Agent", "")))
+        # Errors for malformed requests are sent before the base class has parsed any headers
+        headers = getattr(self, "headers", None)
+        self.send_header("Cross-Origin-Embedder-Policy", embedder_policy(headers.get("User-Agent", "") if headers else ""))
         self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
@@ -184,16 +187,16 @@ def lan_addresses() -> list[str]:
 
 
 def fetch(url: str) -> bytes | None:
-    """Download ``url``; None means the server says it does not exist. Transient failures are retried."""
+    """Download ``url``; None means the server says it does not exist (any 4xx except 408/429). Transient failures are retried."""
     request = urllib.request.Request(url, headers={"User-Agent": "logos-engine-serve.py"})
     for attempt in range(FETCH_RETRIES + 1):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if error.code in (403, 404):
-                return None
-            if error.code < 500 or attempt == FETCH_RETRIES:
+            if 400 <= error.code < 500 and error.code not in RETRYABLE_CLIENT_ERRORS:
+                return None  # 403, 404, 400, ...: there is no such file
+            if attempt == FETCH_RETRIES:
                 raise
         except (urllib.error.URLError, OSError, http.client.HTTPException):
             if attempt == FETCH_RETRIES:
@@ -308,8 +311,30 @@ def read_manifest(directory: Path) -> dict | None:
     return manifest
 
 
+OS_METADATA_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}  # files file managers add on their own
+
+
+def unexpected_files(directory: Path) -> list[str]:
+    """Files in a downloaded copy that its manifest does not list (OS metadata such as .DS_Store is ignored)."""
+    manifest = read_manifest(directory)
+    if manifest is None:
+        return []
+    known = set(manifest["files"]) | {MANIFEST_NAME}
+    extra = []
+    for path in directory.rglob("*"):
+        if path.is_file() and path.name.lower() not in OS_METADATA_NAMES and not path.name.startswith("._"):
+            rel = path.relative_to(directory).as_posix()
+            if rel not in known:
+                extra.append(rel)
+    return sorted(extra)
+
+
 def verify_site_copy(directory: Path) -> list[str]:
-    """Compare a downloaded copy with its manifest; returns a list of problems (empty when intact)."""
+    """Compare a downloaded copy with its manifest; returns a list of problems (empty when intact).
+
+    Only files the manifest lists can be a problem (modified or missing). Extra files are reported
+    separately by ``unexpected_files``.
+    """
     manifest = read_manifest(directory)
     if manifest is None:
         return ["the integrity manifest is missing or unreadable"]
@@ -323,35 +348,78 @@ def verify_site_copy(directory: Path) -> list[str]:
             continue
         if actual != expected:
             problems.append(f"modified: {rel}")
-    for path in directory.rglob("*"):
-        if path.is_file():
-            rel = path.relative_to(directory).as_posix()
-            if rel != MANIFEST_NAME and rel not in files:
-                problems.append(f"unexpected: {rel}")
     return problems
 
 
-def newest_source_time() -> float | None:
-    """Latest modification time among the files the build is made from (None if there are no sources)."""
-    candidates = [ROOT / name for name in ("index.html", "package.json", "vite.config.ts")]
-    for folder in (ROOT / "src", ROOT / "public"):
-        for current, _dirs, names in os.walk(folder):
-            candidates.extend(Path(current) / name for name in names)
+SOURCE_ROOT_FILES = ("index.html", "package.json", "vite.config.ts")
+SOURCE_DIRS = ("src", "public")
+BUILD_INFO_NAME = "build-info.json"
+
+
+def source_files(root: Path) -> list[str]:
+    """Site-relative paths of the files a build is made from.
+
+    Must stay in step with ``sourceFingerprint`` in vite.config.ts: tests, caches and dotfiles are ignored.
+    """
+    files = [name for name in SOURCE_ROOT_FILES if (root / name).is_file()]
+    for folder in SOURCE_DIRS:
+        for current, dirs, names in os.walk(root / folder):
+            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__") and not d.startswith(".")]
+            for name in names:
+                if not name.startswith(".") and ".test." not in name:
+                    files.append((Path(current) / name).relative_to(root).as_posix())
+    return sorted(files)
+
+
+def source_fingerprint(root: Path) -> str | None:
+    """SHA-256 over the build's source files (same recipe as vite.config.ts); None if there are no sources."""
+    files = source_files(root)
+    if not files:
+        return None
+    digest = hashlib.sha256()
+    for rel in files:
+        digest.update(rel.encode("utf-8") + b"\0" + (root / rel).read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def newest_source_time(root: Path) -> float | None:
+    """Latest modification time among the source files (None if there are none)."""
     times = []
-    for path in candidates:
+    for rel in source_files(root):
         try:
-            times.append(path.stat().st_mtime)
+            times.append((root / rel).stat().st_mtime)
         except OSError:
             pass
     return max(times) if times else None
 
 
 def warn_if_build_is_stale(build: Path) -> None:
-    newest = newest_source_time()
-    if newest is None:
+    """Warn when ``build`` was made from different sources than the ones in this checkout.
+
+    Builds made by ``npm run build`` carry a fingerprint of their sources, so touching files
+    (git checkout, pull) does not trigger a false alarm. Older builds without one fall back to
+    comparing modification times.
+    """
+    current = source_fingerprint(ROOT)
+    if current is None:
         return
+    try:
+        recorded = json.loads((build / BUILD_INFO_NAME).read_text(encoding="utf-8")).get("sourceHash")
+    except (OSError, ValueError, AttributeError):
+        recorded = None
+
+    if recorded is not None:
+        if recorded != current:
+            print(
+                f"Warning: the sources changed after {build.name}/ was built.\n"
+                "         You are serving the old build. Run 'npm run build' to rebuild it.",
+                file=sys.stderr,
+            )
+        return
+
+    newest = newest_source_time(ROOT)
     built = (build / "index.html").stat().st_mtime
-    if newest > built:
+    if newest is not None and newest > built:
         fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")  # noqa: E731
         print(
             f"Warning: {build.name}/ was built {fmt(built)}, but the sources changed {fmt(newest)}.\n"
@@ -403,6 +471,10 @@ def resolve_directory(args: argparse.Namespace) -> Path:
                 f"Error: the copy in {SITE_CACHE.name}/ does not match its manifest:\n{shown}{more}\n"
                 "Run 'python serve.py --update' to download it again."
             )
+        extra = unexpected_files(SITE_CACHE)
+        if extra:
+            shown = ", ".join(extra[:5]) + (f" and {len(extra) - 5} more" if len(extra) > 5 else "")
+            print(f"Warning: {SITE_CACHE.name}/ contains files that were not downloaded and are not verified: {shown}", file=sys.stderr)
         manifest = read_manifest(SITE_CACHE) or {}
         print(f"Using the copy downloaded at {manifest.get('fetched', 'an unknown time')} (--update refreshes it)")
     return SITE_CACHE
@@ -454,9 +526,11 @@ def main() -> None:
     url = f"{scheme}://{shown_host}:{port}/"
     print(f"Serving Logos Engine at {url}")
     if wildcard:
-        for ip in lan_addresses():
+        addresses = lan_addresses()
+        for ip in addresses:
             print(f"  From other devices on the network: {scheme}://{ip}:{port}/")
-        print("  (if several addresses are listed, use the one on the network the other device is connected to)")
+        if len(addresses) > 1:
+            print("  (several addresses are listed: use the one on the network the other device is connected to)")
         if scheme == "http":
             print("  Note: over plain HTTP from another device, stopping a running cell resets the session.")
             print("        Use --cert/--key for HTTPS to get the full feature set (see README).")

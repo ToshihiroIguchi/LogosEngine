@@ -3,6 +3,7 @@
 import argparse
 import http.client
 import json
+import os
 import shutil
 import socket
 import ssl
@@ -120,15 +121,36 @@ class VerifyTest(TempDirCase):
             serve.download_site(target)
         return target
 
-    def test_detects_modified_missing_and_unexpected_files(self):
+    def test_detects_modified_and_missing_files(self):
         target = self.make_copy()
         (target / "assets" / "app.js").write_bytes(b"evil()")
         (target / "assets" / "chunk.js").unlink()
+        self.assertEqual(sorted(serve.verify_site_copy(target)), ["missing: assets/chunk.js", "modified: assets/app.js"])
+
+    def test_extra_files_are_reported_but_are_not_problems(self):
+        target = self.make_copy()
         (target / "extra.js").write_bytes(b"x")
-        problems = serve.verify_site_copy(target)
-        self.assertIn("modified: assets/app.js", problems)
-        self.assertIn("missing: assets/chunk.js", problems)
-        self.assertIn("unexpected: extra.js", problems)
+        (target / ".DS_Store").write_bytes(b"finder")
+        (target / "Thumbs.db").write_bytes(b"explorer")
+        (target / "assets" / "._chunk.js").write_bytes(b"appledouble")
+        self.assertEqual(serve.verify_site_copy(target), [])
+        self.assertEqual(serve.unexpected_files(target), ["extra.js"])
+
+    def test_resolve_directory_serves_a_cache_with_os_metadata_files(self):
+        target = self.make_copy()
+        (target / ".DS_Store").write_bytes(b"finder")
+        args = argparse.Namespace(dir=None, update=False)
+        with mock.patch.object(serve, "SITE_CACHE", target), mock.patch.object(serve, "LOCAL_BUILD", self.tmp / "nodist"):
+            self.assertEqual(serve.resolve_directory(args), target)
+
+    def test_resolve_directory_warns_about_extra_files_but_serves_the_cache(self):
+        target = self.make_copy()
+        (target / "extra.js").write_bytes(b"x")
+        args = argparse.Namespace(dir=None, update=False)
+        with mock.patch.object(serve, "SITE_CACHE", target), mock.patch.object(serve, "LOCAL_BUILD", self.tmp / "nodist"), \
+                mock.patch("sys.stderr") as stderr:
+            self.assertEqual(serve.resolve_directory(args), target)
+        self.assertIn("extra.js", "".join(call.args[0] for call in stderr.write.call_args_list))
 
     def test_a_copy_without_a_manifest_is_rejected(self):
         target = self.make_copy()
@@ -160,21 +182,29 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(urlopen.call_count, 1)
 
     def test_server_errors_are_retried(self):
-        with mock.patch("urllib.request.urlopen", side_effect=[self.http_error(503), self.response(b"ok")]) as urlopen,                 mock.patch("time.sleep"):
+        errors = [self.http_error(503), self.response(b"ok")]
+        with mock.patch("urllib.request.urlopen", side_effect=errors) as urlopen, mock.patch("time.sleep"):
+            self.assertEqual(serve.fetch("http://x/a"), b"ok")
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_rate_limits_are_retried(self):
+        errors = [self.http_error(429), self.response(b"ok")]
+        with mock.patch("urllib.request.urlopen", side_effect=errors) as urlopen, mock.patch("time.sleep"):
             self.assertEqual(serve.fetch("http://x/a"), b"ok")
         self.assertEqual(urlopen.call_count, 2)
 
     def test_persistent_failures_are_raised(self):
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")) as urlopen,                 mock.patch("time.sleep"):
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")) as urlopen, mock.patch("time.sleep"):
             with self.assertRaises(urllib.error.URLError):
                 serve.fetch("http://x/a")
         self.assertEqual(urlopen.call_count, serve.FETCH_RETRIES + 1)
 
-    def test_client_errors_other_than_missing_are_not_retried(self):
-        with mock.patch("urllib.request.urlopen", side_effect=self.http_error(400)) as urlopen:
-            with self.assertRaises(urllib.error.HTTPError):
-                serve.fetch("http://x/a")
-        self.assertEqual(urlopen.call_count, 1)
+    def test_other_client_errors_mean_the_file_does_not_exist(self):
+        for code in (400, 401, 403, 410):
+            with mock.patch("urllib.request.urlopen", side_effect=self.http_error(code)) as urlopen:
+                self.assertIsNone(serve.fetch("http://x/a"), code)
+            self.assertEqual(urlopen.call_count, 1)
+
 
 
 class CommandLineTest(unittest.TestCase):
@@ -209,25 +239,60 @@ class ResolveDirectoryTest(TempDirCase):
                 serve.resolve_directory(args)
         self.assertIn("could not update", str(raised.exception))
 
-    def test_stale_build_prints_a_warning(self):
+    def make_project(self, stamp: bool) -> Path:
+        """A checkout with sources and a build, optionally carrying a build-info stamp."""
+        (self.tmp / "src" / "tests").mkdir(parents=True)
+        (self.tmp / "public").mkdir()
         (self.tmp / "dist").mkdir()
-        (self.tmp / "src").mkdir()
-        (self.tmp / "dist" / "index.html").write_text("old")
-        time.sleep(0.05)
-        (self.tmp / "src" / "main.tsx").write_text("new")
-        with mock.patch.object(serve, "ROOT", self.tmp), mock.patch("sys.stderr") as stderr:
-            serve.warn_if_build_is_stale(self.tmp / "dist")
-        self.assertIn("npm run build", "".join(call.args[0] for call in stderr.write.call_args_list))
+        (self.tmp / "index.html").write_text("<html>")
+        (self.tmp / "src" / "main.tsx").write_text("main")
+        (self.tmp / "dist" / "index.html").write_text("built")
+        if stamp:
+            fingerprint = serve.source_fingerprint(self.tmp)
+            (self.tmp / "dist" / serve.BUILD_INFO_NAME).write_text(json.dumps({"sourceHash": fingerprint}))
+        return self.tmp / "dist"
 
-    def test_fresh_build_prints_nothing(self):
-        (self.tmp / "src").mkdir()
-        (self.tmp / "src" / "main.tsx").write_text("old")
-        time.sleep(0.05)
-        (self.tmp / "dist").mkdir()
-        (self.tmp / "dist" / "index.html").write_text("new")
+    def stderr_text(self, build: Path) -> str:
         with mock.patch.object(serve, "ROOT", self.tmp), mock.patch("sys.stderr") as stderr:
-            serve.warn_if_build_is_stale(self.tmp / "dist")
-        stderr.write.assert_not_called()
+            serve.warn_if_build_is_stale(build)
+        return "".join(call.args[0] for call in stderr.write.call_args_list)
+
+    def set_age(self, path: Path, seconds_ago: int):
+        moment = time.time() - seconds_ago
+        os.utime(path, (moment, moment))
+
+    def test_stamped_build_with_unchanged_sources_prints_nothing_even_if_files_were_touched(self):
+        build = self.make_project(stamp=True)
+        self.set_age(build / "index.html", 1000)
+        self.set_age(self.tmp / "src" / "main.tsx", 10)  # e.g. rewritten by git checkout
+        self.assertEqual(self.stderr_text(build), "")
+
+    def test_stamped_build_warns_when_the_sources_changed(self):
+        build = self.make_project(stamp=True)
+        (self.tmp / "src" / "main.tsx").write_text("edited")
+        self.assertIn("npm run build", self.stderr_text(build))
+
+    def test_tests_caches_and_dotfiles_do_not_change_the_fingerprint(self):
+        build = self.make_project(stamp=True)
+        (self.tmp / "src" / "tests" / "a.py").write_text("x")
+        (self.tmp / "src" / "main.test.ts").write_text("x")
+        (self.tmp / "src" / ".DS_Store").write_text("x")
+        (self.tmp / "src" / "__pycache__").mkdir()
+        (self.tmp / "src" / "__pycache__" / "a.pyc").write_text("x")
+        self.assertEqual(self.stderr_text(build), "")
+
+    def test_unstamped_build_falls_back_to_modification_times(self):
+        build = self.make_project(stamp=False)
+        self.set_age(build / "index.html", 1000)
+        self.set_age(self.tmp / "src" / "main.tsx", 10)
+        self.assertIn("npm run build", self.stderr_text(build))
+
+    def test_unstamped_build_newer_than_the_sources_prints_nothing(self):
+        build = self.make_project(stamp=False)
+        self.set_age(self.tmp / "src" / "main.tsx", 1000)
+        self.set_age(self.tmp / "index.html", 1000)
+        self.set_age(build / "index.html", 10)
+        self.assertEqual(self.stderr_text(build), "")
 
 
 class RunningServer:
@@ -294,6 +359,21 @@ class ServerTest(TempDirCase):
             conn.request("GET", "/../serve-test-secret.txt")
             self.assertNotEqual(conn.getresponse().read(), b"secret")
             conn.close()
+
+    def test_malformed_requests_get_an_error_response_not_a_crash(self):
+        with RunningServer(self.tmp) as running:
+            # The base class answers these in the old HTTP/0.9 style (an error page without headers)
+            for raw, status in ((b"GET / HTTP/9.9\r\n\r\n", b"Error code: 505"), (b"NONSENSE\r\n\r\n", b"Error code: 400")):
+                with socket.create_connection(("127.0.0.1", running.port), timeout=3) as client:
+                    client.sendall(raw)
+                    reply = client.recv(2000)
+                self.assertIn(status, reply)
+            # A too long request line gets a normal HTTP response, which must carry the isolation headers
+            with socket.create_connection(("127.0.0.1", running.port), timeout=3) as client:
+                client.sendall(b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n")
+                reply = client.recv(2000)
+            self.assertTrue(reply.startswith(b"HTTP/1.1 414"), reply)
+            self.assertIn(b"Cross-Origin-Opener-Policy", reply)
 
     def test_binding_a_port_that_is_in_use_fails(self):
         with RunningServer(self.tmp) as running:
