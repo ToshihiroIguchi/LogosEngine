@@ -1,0 +1,83 @@
+name: CI
+
+# The checks for pull requests. The deploy workflow calls this workflow before it publishes, so
+# both run exactly the same steps. Nothing is deployed from here.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Only superseded pull request runs are cancelled; runs on main must finish and deploy
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Engine (Python) tests
+        run: |
+          pip install sympy pytest
+          npm run test:py
+
+      - name: Build
+        run: npm run build
+
+      # When called by the deploy workflow (a push), the build that was just checked is the one
+      # that gets published, so it is not built a second time.
+      - name: Upload Pages artifact
+        if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+  # serve.py has platform-specific code (Windows port handling and junctions), so its tests run
+  # on every operating system. They need Python and Node.js only, no npm packages.
+  serve-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Server (serve.py) tests
+        run: npm run test:serve

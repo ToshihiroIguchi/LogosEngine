@@ -35,3 +35,7 @@ scratch/
 # Site copy downloaded by serve.py
 .site-cache/
 .site-cache.tmp/
+.site-cache.old/
+
+# Python bytecode
+__pycache__/
