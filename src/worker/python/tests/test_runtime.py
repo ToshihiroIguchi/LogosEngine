@@ -66,6 +66,11 @@ def test_matrix_tsv(ns, ctx):
     ('sqrt(2)', True),
     ('Rational(1, 3)', True),
     ('Matrix([[1, 2], [3, 4]])', True),
+    ('pi', True),
+    ('x', False),  # a bare symbol: every action is a no-op
+    ('oo', False),
+    ('nan', False),
+    ('__import__("sympy").MatrixSymbol("A", 2, 2)', False),
     ('Integer(3)', False),  # every action is a no-op on plain numbers
     ('3', False),
     ('2.5', False),

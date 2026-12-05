@@ -714,11 +714,11 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     useEffect(() => {
         if (pendingRunIdsRef.current.length === 0) return;
-        const pending = pendingRunIdsRef.current;
-        pendingRunIdsRef.current = [];
-        for (const id of pending) {
-            if (cells.some((c) => c.id === id)) void executeCell(id);
-        }
+        // An id whose cell is not rendered yet stays queued for the next update
+        const ready = pendingRunIdsRef.current.filter((id) => cells.some((c) => c.id === id));
+        if (ready.length === 0) return;
+        pendingRunIdsRef.current = pendingRunIdsRef.current.filter((id) => !ready.includes(id));
+        for (const id of ready) void executeCell(id);
     }, [cells, executeCell]);
 
     const executeAll = useCallback(async () => {

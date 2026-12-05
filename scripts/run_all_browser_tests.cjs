@@ -286,6 +286,33 @@ async function runTestSuite() {
         });
         recordResult('Suite 5', 'Result Toolbar Elements Present', hasResultToolbar, 'Found Math actions / Clear buttons');
 
+        // fx is offered only where expand/factor/simplify/N work: not for solution lists
+        await runCodeInFirstCell('solve(x**2 - 2)');
+        const fxOnSolveList = await page.evaluate(() => document.querySelectorAll('button[title="Math actions"]').length);
+        recordResult('Suite 5', 'No fx Menu For A Solution List', fxOnSolveList === 0, `fx buttons: ${fxOnSolveList}`);
+
+        // Choosing an fx action inserts a cell and runs it at once
+        await runCodeInFirstCell('expand((x + 1)**2)');
+        const fxClicked = await page.evaluate(async () => {
+            const menu = document.querySelector('button[title="Math actions"]');
+            if (!menu) return false;
+            menu.click();
+            await new Promise(r => setTimeout(r, 300));
+            const factor = Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim().endsWith('Factor'));
+            if (!factor) return false;
+            factor.click();
+            return true;
+        });
+        await new Promise(r => setTimeout(r, 4000));
+        const factorResult = await page.evaluate(() => Array.from(
+            document.querySelectorAll('annotation[encoding="application/x-tex"]')
+        ).map(a => a.textContent));
+        recordResult(
+            'Suite 5', 'fx Action Inserts And Runs A Cell',
+            fxClicked && factorResult.some(t => t.replace(/\s+/g, '').includes('\\left(x+1\\right)^{2}')),
+            `TeX results: ${JSON.stringify(factorResult.slice(0, 4))}`
+        );
+
         // ----------------------------------------------------
         // SUITE 6: Graphics & Matplotlib Plotting
         // ----------------------------------------------------

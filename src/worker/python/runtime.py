@@ -93,14 +93,16 @@ def _supports_math_actions(val):
 
     Scalar expressions and matrices qualify. Lists, dicts and sets (for example
     solution lists) make N() and expand() raise, and equations mean something
-    else. Plain integers and floats are skipped because every action would be
-    a no-op on them.
+    else. Plain integers and floats, bare symbols, infinities, nan and symbolic
+    matrices are skipped because every action is a no-op or fails on them.
     """
     import sympy
     if isinstance(val, sympy.MatrixBase):
         return True
-    if isinstance(val, sympy.Expr):
-        return not (val.is_Integer or val.is_Float)
+    if isinstance(val, sympy.Expr) and not isinstance(val, sympy.MatrixExpr):
+        if val.is_Integer or val.is_Float or val.is_Symbol:
+            return False
+        return val not in (sympy.oo, -sympy.oo, sympy.zoo, sympy.nan)
     return False
 
 
