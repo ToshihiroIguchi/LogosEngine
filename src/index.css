@@ -6,6 +6,15 @@
   --font-sans: "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", monospace;
   --dark-mode: selector(.dark);
+
+  /* Sharp, professional corners: override Tailwind's default radius scale */
+  --radius-xs: 0;
+  --radius-sm: 1px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --radius-xl: 3px;
+  --radius-2xl: 3px;
+  --radius-3xl: 4px;
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -103,7 +112,7 @@
 
 .prose pre {
   padding: 1rem;
-  border-radius: 0.5rem;
+  border-radius: 2px;
   overflow-x: auto;
 }
 
@@ -130,7 +139,7 @@ textarea {
 
 ::-webkit-scrollbar-thumb {
   background: #e2e8f0;
-  border-radius: 10px;
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {

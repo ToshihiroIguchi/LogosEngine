@@ -357,7 +357,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                                     <div className="p-2">
                                         <div className="px-2 py-1.5 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider bg-gray-50/50 dark:bg-slate-800/50 rounded flex items-center gap-2">
                                             <span>Symbols</span>
-                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400 px-1.5 rounded-full text-[9px]">{searchResults.symbols.length}</span>
+                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400 px-1.5 rounded-sm text-[9px]">{searchResults.symbols.length}</span>
                                         </div>
                                         <div className="mt-1 space-y-0.5">
                                             {searchResults.symbols.map((doc) => (
@@ -382,7 +382,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                                     <div className="p-2">
                                         <div className="px-2 py-1.5 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider bg-gray-50/50 dark:bg-slate-800/50 rounded flex items-center gap-2">
                                             <span>Mentions</span>
-                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400 px-1.5 rounded-full text-[9px]">{searchResults.mentions.length}</span>
+                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400 px-1.5 rounded-sm text-[9px]">{searchResults.mentions.length}</span>
                                         </div>
                                         <div className="mt-1 space-y-0.5">
                                             {searchResults.mentions.map((doc, idx) => (
