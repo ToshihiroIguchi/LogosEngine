@@ -13,6 +13,8 @@ const SOFT_INTERRUPT_GRACE_MS = 3_000;
 /** While waiting for a soft interrupt to take effect the signal is raised again at this interval. */
 const SOFT_INTERRUPT_RESEND_MS = 200;
 const SIGINT = 2;
+/** Slot of the cancel buffer where the worker publishes the running cell's epoch. */
+const RUNNING_EPOCH_SLOT = 1;
 
 /** Extracts the identifier prefix right before the cursor. Returns null when completing an attribute (after '.'). */
 function getCompletionPrefix(code: string, position: number): string | null {
@@ -52,6 +54,8 @@ export function usePyodide(onEngineReset?: () => void) {
 
     const workerRef = useRef<Worker | null>(null);
     const pendingRef = useRef<Map<string, Resolver>>(new Map());
+    // Ids of pending EXECUTE requests: only these can be stopped by an interrupt
+    const executeIdsRef = useRef<Set<string>>(new Set());
     const initTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const softTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const initErrorRef = useRef<string | null>(null);
@@ -99,9 +103,11 @@ export function usePyodide(onEngineReset?: () => void) {
         const init: WorkerInitMessage = { action: 'INIT' };
         if (canShare) {
             const interruptBuffer = new SharedArrayBuffer(1);
-            const cancelBuffer = new SharedArrayBuffer(4);
+            // [0] cancel epoch, [1] epoch of the cell the worker is running (-1 = none)
+            const cancelBuffer = new SharedArrayBuffer(8);
             interruptViewRef.current = new Uint8Array(interruptBuffer);
             cancelViewRef.current = new Int32Array(cancelBuffer);
+            Atomics.store(cancelViewRef.current, RUNNING_EPOCH_SLOT, -1);
             epochRef.current = 0;
             init.interruptBuffer = interruptBuffer;
             init.cancelBuffer = cancelBuffer;
@@ -188,9 +194,15 @@ export function usePyodide(onEngineReset?: () => void) {
         if (!worker || initErrorRef.current) {
             return Promise.resolve(errorResponse(id, initErrorRef.current ?? 'Engine is not available.'));
         }
+        const isExecute = request.action === 'EXECUTE';
         return new Promise((resolve) => {
-            pendingRef.current.set(id, resolve);
-            worker.postMessage({ ...request, id } satisfies WorkerRequest);
+            if (isExecute) executeIdsRef.current.add(id);
+            pendingRef.current.set(id, (response) => {
+                executeIdsRef.current.delete(id);
+                resolve(response);
+            });
+            // Every request carries the epoch so a Stop can also end the worker's waits for it
+            worker.postMessage({ epoch: epochRef.current, ...request, id } satisfies WorkerRequest);
         });
     }, []);
 
@@ -206,24 +218,31 @@ export function usePyodide(onEngineReset?: () => void) {
     const interrupt = useCallback((): InterruptMode => {
         const interruptView = interruptViewRef.current;
         const cancelView = cancelViewRef.current;
-        if (!interruptView || !cancelView || pendingRef.current.size === 0) {
+        // Only cell executions can be stopped. With none pending (e.g. Stop clicked just as a cell
+        // finished) there is nothing to do, and restarting would wipe every notebook's variables.
+        const waiting = new Set([...pendingRef.current.keys()].filter((id) => executeIdsRef.current.has(id)));
+        if (waiting.size === 0) return 'soft';
+        if (!interruptView || !cancelView) {
             hardReset();
             return 'hard';
         }
 
-        // Drop everything already sent, then ask the running code to stop
+        // Drop every execution already sent, then ask the running code to stop
         epochRef.current = Atomics.add(cancelView, 0, 1) + 1;
         interruptView[0] = SIGINT;
 
-        const waiting = new Set(pendingRef.current.keys());
         const worker = workerRef.current;
         // A single signal can be missed (observed intermittently), so keep raising it until the
         // interrupted requests have been answered or the engine was replaced.
+        const cancelledEpoch = epochRef.current;
         const resend = setInterval(() => {
             if (workerRef.current !== worker || ![...waiting].some((id) => pendingRef.current.has(id))) {
                 clearInterval(resend);
                 return;
             }
+            // Only while a cancelled cell runs: a cell started after this Stop must not be hit
+            const running = Atomics.load(cancelView, RUNNING_EPOCH_SLOT);
+            if (running < 0 || running >= cancelledEpoch) return;
             interruptView[0] = SIGINT;
         }, SOFT_INTERRUPT_RESEND_MS);
         if (softTimerRef.current) clearTimeout(softTimerRef.current);

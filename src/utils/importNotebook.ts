@@ -58,8 +58,10 @@ export function normalizeOutput(raw: unknown): Output | null {
 
 function normalizeCell(raw: unknown, seenIds: Set<string>): Cell {
     const cell = isRecord(raw) ? raw : {};
-    let id = typeof cell.id === 'string' && cell.id ? cell.id : randomUUID();
-    if (seenIds.has(id)) id = randomUUID();
+    // Always a fresh id: re-importing an export would otherwise give two notebooks the same cell
+    // ids, and running cells are tracked by id
+    let id = randomUUID();
+    while (seenIds.has(id)) id = randomUUID();
     seenIds.add(id);
 
     const type = cell.type === 'markdown' ? 'markdown' : 'code';
@@ -100,7 +102,7 @@ function convertIpynbOutput(raw: unknown, executionCount?: number): Output[] {
             const traceback = Array.isArray(raw.traceback)
                 // Jupyter tracebacks carry ANSI colour codes
                 // eslint-disable-next-line no-control-regex
-                ? raw.traceback.filter((l) => typeof l === 'string').join('\n').replace(/\u001b\[[0-9;]*m/g, '')
+                ? raw.traceback.filter((l) => typeof l === 'string').join('\n').replace(/\u001b\[[0-9;]*m/g, '') || undefined
                 : undefined;
             return [{
                 type: 'error',

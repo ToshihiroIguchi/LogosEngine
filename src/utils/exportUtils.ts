@@ -47,8 +47,13 @@ const SYMPY_RESERVED_ARGS = new Set([
     'ics', 'func', 'xi', 'eta',
     'prec', 'tol', 'solver', 'maxsteps', 'bisect', 'modules'
 ]);
-// Valid keywords only for dsolve; ordinary variable names everywhere else
-const DSOLVE_ONLY_ARGS = new Set(['n', 'x0']);
+// Keywords valid only for one function; ordinary variable names everywhere else.
+// Mirrors FUNC_ONLY_ARGS in worker/python/preprocess.py.
+const FUNC_ONLY_ARGS: Record<string, Set<string>> = {
+    dsolve: new Set(['n', 'x0', 'prep']),
+    // forwarded to mpmath's findroot through **kwargs
+    nsolve: new Set(['verbose', 'norm']),
+};
 
 export interface ExportOptions {
     /** Rewrites a code cell for standard Python. Defaults to the built-in transpiler. */
@@ -70,6 +75,16 @@ export function convertToJupyterNotebook(state: NotebookState, options: ExportOp
 
     // 2. Convert User Cells
     const userCells: NotebookCell[] = state.cells.map((cell) => convertCell(cell, options));
+
+    // nbformat requires unique ids; sanitizing can map different ids onto one, and a user cell
+    // must never carry the setup cell's id (the importer drops that cell)
+    const usedIds = new Set<string>([setupCell.id as string]);
+    for (const cell of userCells) {
+        let id = cell.id as string;
+        while (usedIds.has(id)) id = randomUUID();
+        usedIds.add(id);
+        cell.id = id;
+    }
 
     // 3. Combine
     const allCells = [setupCell, ...userCells];
@@ -122,9 +137,10 @@ function convertOutputs(outputs: any[], executionCount?: number): CodeCellOutput
     return outputs.map(out => {
         if (out.type === 'error') {
             // nbformat stores one string per line without trailing newlines (Jupyter joins them)
+            // No traceback stays empty (valid nbformat); repeating the message would come back as a fake traceback
             const tracebackLines = out.traceback
                 ? out.traceback.replace(/\n$/, '').split('\n')
-                : [out.value || ''];
+                : [];
             return {
                 output_type: 'error',
                 ename: out.errorName || 'Error',
@@ -487,7 +503,7 @@ function processFunctionArgs(argsStr: string, funcName: string): string {
             // Check if LHS is a simple identifier (keyword arg candidate)
             const isSimpleIdentifier = /^[a-zA-Z_]\w*$/.test(lhs);
 
-            if (isSimpleIdentifier && (SYMPY_RESERVED_ARGS.has(lhs) || (funcName === 'dsolve' && DSOLVE_ONLY_ARGS.has(lhs)))) {
+            if (isSimpleIdentifier && (SYMPY_RESERVED_ARGS.has(lhs) || FUNC_ONLY_ARGS[funcName]?.has(lhs))) {
                 // Reserved keyword argument (e.g. check=True) -> keep as is
                 return `${leading}${lhs}=${transpileCode(rhs)}`;
             }

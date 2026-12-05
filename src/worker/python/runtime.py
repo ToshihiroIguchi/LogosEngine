@@ -182,14 +182,20 @@ def load_extended_context(ctx):
     warnings.filterwarnings('ignore', message='FigureCanvasAgg is non-interactive')
 
     system = ctx.setdefault('_system_objects', {})
+    # Names set by an earlier scope of this load win: sympy.vector's Point must not replace
+    # sympy's geometry Point
+    injected = set()
 
     def inject(scope):
         for k, v in scope.items():
+            if k in injected:
+                continue
             if k in ctx:
                 if k not in system or id(ctx[k]) != system[k]:
                     continue  # defined or changed by the user
             ctx[k] = v
             system[k] = id(v)
+            injected.add(k)
 
     for code in ("from sympy import *", "from sympy.vector import *"):
         scope = {}
@@ -422,11 +428,31 @@ def format_error(e, code=None, ctx_keys=None, filename=None):
     }
 
 
+def _show_original_line(e, code, original_code):
+    """Point a SyntaxError at what the user typed, not at the rewritten source.
+
+    The rewrite keeps line numbers but not columns, so on a rewritten line the
+    caret position is unknown and is dropped rather than shown in the wrong place.
+    """
+    new_lines = code.splitlines()
+    old_lines = original_code.splitlines()
+    i = e.lineno - 1
+    if not (0 <= i < len(old_lines)) or i >= len(new_lines) or new_lines[i] == old_lines[i]:
+        return
+    e.text = old_lines[i] + '\n'
+    e.offset = None
+    if hasattr(e, 'end_offset'):
+        e.end_offset = None
+
+
 def execute_cell(code, ctx, execution_count=None):
     global _current_items
     if 'plt' in ctx:
         try:
             ctx['plt'].close('all')
+        except KeyboardInterrupt as e:
+            # Stopped before the cell ran: report it as an interrupted run
+            return {"items": [], "result": None, "images": [], "error": format_error(e, filename='<cell>')}
         except Exception:
             pass
 
@@ -471,13 +497,22 @@ def execute_cell(code, ctx, execution_count=None):
                     ctx['Out'][execution_count] = result_val
                     ctx[f'_{execution_count}'] = result_val
     except BaseException as e:
+        if isinstance(e, SyntaxError) and code != original_code and e.lineno:
+            _show_original_line(e, code, original_code)
         error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
         result_val = None
     finally:
         sys.stdout, sys.stderr = old_out, old_err
         _current_items = None
 
-    result = render_value(result_val)
+    # Rendering a large result or saving plots can take long, so Stop may land here as well;
+    # it must still come back as an interrupted result with the output captured so far
+    result = None
+    try:
+        result = render_value(result_val)
+    except KeyboardInterrupt as e:
+        if error_data is None:
+            error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
 
     images = []
     if 'plt' in ctx:
@@ -488,11 +523,17 @@ def execute_cell(code, ctx, execution_count=None):
                 buf = io.BytesIO()
                 plt_local.savefig(buf, format='png', bbox_inches='tight')
                 images.append(base64.b64encode(buf.getvalue()).decode('utf-8'))
+        except KeyboardInterrupt as e:
+            if error_data is None:
+                error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
         except Exception:
             pass
         finally:
             try:
                 plt_local.close('all')
+            except KeyboardInterrupt as e:
+                if error_data is None:
+                    error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
             except Exception:
                 pass
 
@@ -519,7 +560,8 @@ def convert_rst_to_html(rst_text):
     try:
         import re
         import docutils.core
-        processed_rst = re.sub(r'\$([^\n$]+)\$', r':math:`\1`', rst_text)
+        # Inline $...$ only: leave ``$...$`` literals and $$...$$ (e.g. latex() doctest output) alone
+        processed_rst = re.sub(r'(?<![`$])\$([^\n$`]+)\$(?![`$])', r':math:`\1`', rst_text)
         settings = {
             'output_encoding': 'unicode',
             'initial_header_level': 3,
@@ -719,7 +761,8 @@ def _get_variables(ctx):
         # Hidden only while the object is still the original system object
         if name in system_objects and id(val) == system_objects[name]:
             continue
-        if hasattr(builtins, name) and not getattr(val, 'is_Symbol', False):
+        # Only the builtin object itself; a user variable may well be called sum, max or id
+        if val is getattr(builtins, name, None):
             continue
         if inspect.ismodule(val) or inspect.isclass(val) or inspect.isfunction(val):
             continue
