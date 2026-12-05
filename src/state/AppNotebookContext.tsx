@@ -56,6 +56,8 @@ export interface NotebookActions {
     retryInit: () => void;
     retryGraphics: () => void;
     addCell: (type: 'code' | 'markdown', index?: number) => string;
+    /** Inserts a code cell after `index` and runs it right away. */
+    addCodeCellAndRun: (index: number, content: string) => string;
     updateCell: (id: string, content: string) => void;
     toggleCellType: (id: string) => void;
     deleteCell: (id: string) => void;
@@ -695,6 +697,21 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, [execute, updateCells, updateCellsTransient, patchStoredCell]);
 
+    const addCodeCellAndRun = useCallback((index: number, content: string) => {
+        const newCell = createCell('code', content);
+        updateCells((prev) => {
+            const next = [...prev];
+            next.splice(index + 1, 0, newCell);
+            return next;
+        });
+        // cellsRef is only refreshed after the next render; executeCell looks the cell up there
+        const synced = [...cellsRef.current];
+        synced.splice(index + 1, 0, newCell);
+        cellsRef.current = synced;
+        void executeCell(newCell.id);
+        return newCell.id;
+    }, [createCell, updateCells, executeCell]);
+
     const executeAll = useCallback(async () => {
         const generation = ++runGenerationRef.current;
         const notebookId = currentNotebookIdRef.current;
@@ -829,14 +846,14 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const actions = useMemo<NotebookActions>(() => ({
         setActiveDocumentation, setActiveTab, setIsSidebarOpen, setFocusedCellId,
         retryInit, retryGraphics,
-        addCell, updateCell, toggleCellType, deleteCell, executeCell, executeAll, isResultLive, interrupt,
+        addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll, isResultLive, interrupt,
         importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
         clearCellOutput, clearAllOutputs, resetNotebook, getCompletions,
         deleteVariable, defineVariable, searchDocs, openDocumentation, transpileCodes,
         createNotebook, openNotebook, deleteNotebook, renameNotebook, resolveConflict,
         registerInsertHandler, unregisterInsertHandler, insertTextAtCursor
     }), [
-        retryInit, retryGraphics, addCell, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
+        retryInit, retryGraphics, addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
         isResultLive, interrupt, importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
         clearCellOutput, clearAllOutputs, resetNotebook, getCompletions, deleteVariable, defineVariable,
         searchDocs, openDocumentation, transpileCodes, createNotebook, openNotebook, deleteNotebook,

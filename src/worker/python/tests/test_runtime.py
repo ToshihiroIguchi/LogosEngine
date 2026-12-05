@@ -61,6 +61,26 @@ def test_matrix_tsv(ns, ctx):
     assert res['result']['tsv'] == '1\t2\n3\t4'
 
 
+@pytest.mark.parametrize('code, expected', [
+    ('expand((x + 1)**2)', True),
+    ('Integer(3)', True),
+    ('3', True),
+    ('2.5', True),
+    ('solve([x + y - 3, x - y - 1], [x, y])', False),  # list of dicts / dict of solutions
+    ('solve(x^2 = 4, x)', False),
+    ('Eq(x, 1)', False),
+    ('x > 1', False),
+    ('Matrix([[1, 2], [3, 4]])', False),
+    ('[x, y]', False),
+    ('True', False),
+    ('"text"', False),
+])
+def test_math_actions_only_for_scalar_expressions(ns, ctx, code, expected):
+    res = run(ns, ctx, code)
+    assert res['error'] is None
+    assert res['result']['math_actions'] is expected
+
+
 def test_error_line_and_name(ns, ctx):
     res = run(ns, ctx, 'a = 1\nb = 1/0')
     err = res['error']

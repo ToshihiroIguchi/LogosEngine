@@ -232,7 +232,8 @@ function buildOutputs(result: any): Output[] {
             rawText: r.text,
             tsv: r.tsv || undefined,
             timestamp: now,
-            isResult: true
+            isResult: true,
+            mathActions: r.math_actions === true
         });
     }
 

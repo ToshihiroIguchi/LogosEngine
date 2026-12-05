@@ -88,8 +88,20 @@ def _latexable(val, depth=0):
     return False
 
 
+def _supports_math_actions(val):
+    """True if expand/factor/simplify/N can be applied to this value.
+
+    Only scalar expressions qualify. Solution lists and dicts, equations, sets
+    and matrices would make those functions fail (or mean something else).
+    """
+    import sympy
+    if isinstance(val, bool):
+        return False
+    return isinstance(val, (sympy.Expr, int, float))
+
+
 def render_value(val):
-    """Convert a Python value into {'text', 'latex', 'tsv'}; None when nothing to show."""
+    """Convert a Python value into {'text', 'latex', 'tsv', 'math_actions'}; None when nothing to show."""
     if val is None or _is_hidden_value(val):
         return None
     try:
@@ -103,7 +115,11 @@ def render_value(val):
             latex_res = latex(val)
         except Exception:
             latex_res = None
-    return {'text': text, 'latex': latex_res, 'tsv': get_tsv(val)}
+    try:
+        math_actions = _supports_math_actions(val)
+    except Exception:
+        math_actions = False
+    return {'text': text, 'latex': latex_res, 'tsv': get_tsv(val), 'math_actions': math_actions}
 
 
 def get_tsv(val):
