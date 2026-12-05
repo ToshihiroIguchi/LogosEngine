@@ -56,6 +56,8 @@ export interface NotebookActions {
     retryInit: () => void;
     retryGraphics: () => void;
     addCell: (type: 'code' | 'markdown', index?: number) => string;
+    /** Inserts a code cell after `index` and runs it right away. */
+    addCodeCellAndRun: (index: number, content: string) => string;
     updateCell: (id: string, content: string) => void;
     toggleCellType: (id: string) => void;
     deleteCell: (id: string) => void;
@@ -157,6 +159,8 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const savedRevisionRef = useRef(0);
     const executingRef = useRef<Set<string>>(new Set());
     const runGenerationRef = useRef(0);
+    // New cells (from the fx menu) waiting to be run once they are part of the rendered state
+    const pendingRunIdsRef = useRef<string[]>([]);
     const openTokenRef = useRef(0);
     const variablesTokenRef = useRef(0);
     const docsTokenRef = useRef(0);
@@ -203,6 +207,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         setHasConflict(false);
         hasConflictRef.current = false;
         executionCountRef.current = maxExecutionCount(next) + 1;
+        pendingRunIdsRef.current = [];
         setActiveDocumentation(null);
     }, []);
 
@@ -623,6 +628,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [updateCells]);
 
     const deleteCell = useCallback((id: string) => {
+        pendingRunIdsRef.current = pendingRunIdsRef.current.filter((pendingId) => pendingId !== id);
         updateCells((prev) => {
             if (prev.length === 1) {
                 return prev.map((c) => (c.id === id
@@ -694,6 +700,28 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
                 : prev));
         }
     }, [execute, updateCells, updateCellsTransient, patchStoredCell]);
+
+    // executeCell looks cells up in cellsRef, which is refreshed after a render, so a new
+    // cell is queued here and run by the effect below once it is part of the rendered state
+    const addCodeCellAndRun = useCallback((index: number, content: string) => {
+        const newCell = createCell('code', content);
+        updateCells((prev) => {
+            const next = [...prev];
+            next.splice(index + 1, 0, newCell);
+            return next;
+        });
+        pendingRunIdsRef.current.push(newCell.id);
+        return newCell.id;
+    }, [createCell, updateCells]);
+
+    useEffect(() => {
+        if (pendingRunIdsRef.current.length === 0) return;
+        // An id whose cell is not rendered yet stays queued for the next update
+        const ready = pendingRunIdsRef.current.filter((id) => cells.some((c) => c.id === id));
+        if (ready.length === 0) return;
+        pendingRunIdsRef.current = pendingRunIdsRef.current.filter((id) => !ready.includes(id));
+        for (const id of ready) void executeCell(id);
+    }, [cells, executeCell]);
 
     const executeAll = useCallback(async () => {
         const generation = ++runGenerationRef.current;
@@ -829,14 +857,14 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const actions = useMemo<NotebookActions>(() => ({
         setActiveDocumentation, setActiveTab, setIsSidebarOpen, setFocusedCellId,
         retryInit, retryGraphics,
-        addCell, updateCell, toggleCellType, deleteCell, executeCell, executeAll, isResultLive, interrupt,
+        addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll, isResultLive, interrupt,
         importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
         clearCellOutput, clearAllOutputs, resetNotebook, getCompletions,
         deleteVariable, defineVariable, searchDocs, openDocumentation, transpileCodes,
         createNotebook, openNotebook, deleteNotebook, renameNotebook, resolveConflict,
         registerInsertHandler, unregisterInsertHandler, insertTextAtCursor
     }), [
-        retryInit, retryGraphics, addCell, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
+        retryInit, retryGraphics, addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
         isResultLive, interrupt, importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
         clearCellOutput, clearAllOutputs, resetNotebook, getCompletions, deleteVariable, defineVariable,
         searchDocs, openDocumentation, transpileCodes, createNotebook, openNotebook, deleteNotebook,

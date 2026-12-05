@@ -88,8 +88,26 @@ def _latexable(val, depth=0):
     return False
 
 
+def _supports_math_actions(val):
+    """True if expand/factor/simplify/N can be applied to this value.
+
+    Scalar expressions and matrices qualify. Lists, dicts and sets (for example
+    solution lists) make N() and expand() raise, and equations mean something
+    else. Plain integers and floats, bare symbols, infinities, nan and symbolic
+    matrices are skipped because every action is a no-op or fails on them.
+    """
+    import sympy
+    if isinstance(val, sympy.MatrixBase):
+        return True
+    if isinstance(val, sympy.Expr) and not isinstance(val, sympy.MatrixExpr):
+        if val.is_Integer or val.is_Float or val.is_Symbol:
+            return False
+        return val not in (sympy.oo, -sympy.oo, sympy.zoo, sympy.nan)
+    return False
+
+
 def render_value(val):
-    """Convert a Python value into {'text', 'latex', 'tsv'}; None when nothing to show."""
+    """Convert a Python value into {'text', 'latex', 'tsv', 'math_actions'}; None when nothing to show."""
     if val is None or _is_hidden_value(val):
         return None
     try:
@@ -103,7 +121,11 @@ def render_value(val):
             latex_res = latex(val)
         except Exception:
             latex_res = None
-    return {'text': text, 'latex': latex_res, 'tsv': get_tsv(val)}
+    try:
+        math_actions = _supports_math_actions(val)
+    except Exception:
+        math_actions = False
+    return {'text': text, 'latex': latex_res, 'tsv': get_tsv(val), 'math_actions': math_actions}
 
 
 def get_tsv(val):

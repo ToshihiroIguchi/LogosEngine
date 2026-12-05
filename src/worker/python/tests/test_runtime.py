@@ -61,6 +61,37 @@ def test_matrix_tsv(ns, ctx):
     assert res['result']['tsv'] == '1\t2\n3\t4'
 
 
+@pytest.mark.parametrize('code, expected', [
+    ('expand((x + 1)**2)', True),
+    ('sqrt(2)', True),
+    ('Rational(1, 3)', True),
+    ('Matrix([[1, 2], [3, 4]])', True),
+    ('pi', True),
+    ('x', False),  # a bare symbol: every action is a no-op
+    ('__import__("sympy").Poly(x**2 - 1, x)', False),  # expand() and N() raise on a Poly
+    ('oo', False),
+    ('nan', False),
+    ('__import__("sympy").MatrixSymbol("A", 2, 2)', False),
+    ('Integer(3)', False),  # every action is a no-op on plain numbers
+    ('3', False),
+    ('2.5', False),
+    ('Float(2.5)', False),
+    ('solve([x + y - 3, x - y - 1], [x, y])', False),  # dict of solutions
+    ('solve(x^2 = 4, x)', False),
+    ('solve(x**2 - 2)', False),  # N() raises on a list
+    ('Eq(x, 1)', False),
+    ('x > 1', False),
+    ('[x, y]', False),
+    ('{x, y}', False),
+    ('True', False),
+    ('"text"', False),
+])
+def test_math_actions_only_for_scalar_expressions(ns, ctx, code, expected):
+    res = run(ns, ctx, code)
+    assert res['error'] is None
+    assert res['result']['math_actions'] is expected
+
+
 def test_error_line_and_name(ns, ctx):
     res = run(ns, ctx, 'a = 1\nb = 1/0')
     err = res['error']

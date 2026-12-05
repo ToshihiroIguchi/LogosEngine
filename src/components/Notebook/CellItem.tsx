@@ -25,7 +25,7 @@ const SNIPPET_STRIP_PATTERN = /\$\{\d+:([^}]+)\}/g;
 
 const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
     const {
-        updateCell, executeCell, deleteCell, addCell, interrupt, getCompletions,
+        updateCell, executeCell, deleteCell, addCell, addCodeCellAndRun, interrupt, getCompletions,
         setFocusedCellId, selectNextCell,
         setCellEditing, moveCell, duplicateCell, clearCellOutput, toggleCellType, isResultLive,
         registerInsertHandler, unregisterInsertHandler
@@ -416,10 +416,8 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
                                 onMathAction={isResultLive(cell.executionCount) ? (action) => {
                                     if (typeof cell.executionCount !== 'number') return;
                                     const newContent = `${action}(Out[${cell.executionCount}])`;
-                                    // addCell inserts after the current index if provided
-                                    const newId = addCell('code', index);
-                                    updateCell(newId, newContent);
-                                    // Focus the new cell
+                                    // Insert the cell after this one and run it right away
+                                    const newId = addCodeCellAndRun(index, newContent);
                                     setFocusedCellId(newId);
                                 } : undefined}
                             />

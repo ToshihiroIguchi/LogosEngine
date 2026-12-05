@@ -11,6 +11,8 @@ export interface Output {
   missingVariables?: string[];
   timestamp: number;
   isResult?: boolean;
+  /** The result is a SymPy expression or matrix that expand/factor/simplify/N (the fx menu) can be applied to. */
+  mathActions?: boolean;
   /** Which stream a text output came from (stdout is the default). */
   stream?: 'stdout' | 'stderr';
 }
