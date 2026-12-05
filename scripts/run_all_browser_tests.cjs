@@ -303,15 +303,28 @@ async function runTestSuite() {
             factor.click();
             return true;
         });
-        await new Promise(r => setTimeout(r, 4000));
-        const factorResult = await page.evaluate(() => Array.from(
+        const FACTORED_TEX = '\\left(x+1\\right)^{2}';
+        const readTexResults = () => Array.from(
             document.querySelectorAll('annotation[encoding="application/x-tex"]')
-        ).map(a => a.textContent));
+        ).map(a => a.textContent);
+        const hasFactored = (texts) => texts.some(t => t.replace(/\s+/g, '').includes(FACTORED_TEX));
+        try {
+            await page.waitForFunction(
+                (expected) => Array.from(document.querySelectorAll('annotation[encoding="application/x-tex"]'))
+                    .some(a => a.textContent.replace(/\s+/g, '').includes(expected)),
+                { timeout: 15000 },
+                FACTORED_TEX
+            );
+        } catch {
+            // fall through: the check below records the failure with the texts that were found
+        }
+        const factorResult = await page.evaluate(readTexResults);
         recordResult(
             'Suite 5', 'fx Action Inserts And Runs A Cell',
-            fxClicked && factorResult.some(t => t.replace(/\s+/g, '').includes('\\left(x+1\\right)^{2}')),
+            fxClicked && hasFactored(factorResult),
             `TeX results: ${JSON.stringify(factorResult.slice(0, 4))}`
         );
+
 
         // ----------------------------------------------------
         // SUITE 6: Graphics & Matplotlib Plotting

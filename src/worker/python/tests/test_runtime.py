@@ -68,6 +68,7 @@ def test_matrix_tsv(ns, ctx):
     ('Matrix([[1, 2], [3, 4]])', True),
     ('pi', True),
     ('x', False),  # a bare symbol: every action is a no-op
+    ('__import__("sympy").Poly(x**2 - 1, x)', False),  # expand() and N() raise on a Poly
     ('oo', False),
     ('nan', False),
     ('__import__("sympy").MatrixSymbol("A", 2, 2)', False),

@@ -159,6 +159,8 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const savedRevisionRef = useRef(0);
     const executingRef = useRef<Set<string>>(new Set());
     const runGenerationRef = useRef(0);
+    // New cells (from the fx menu) waiting to be run once they are part of the rendered state
+    const pendingRunIdsRef = useRef<string[]>([]);
     const openTokenRef = useRef(0);
     const variablesTokenRef = useRef(0);
     const docsTokenRef = useRef(0);
@@ -205,6 +207,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         setHasConflict(false);
         hasConflictRef.current = false;
         executionCountRef.current = maxExecutionCount(next) + 1;
+        pendingRunIdsRef.current = [];
         setActiveDocumentation(null);
     }, []);
 
@@ -625,6 +628,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [updateCells]);
 
     const deleteCell = useCallback((id: string) => {
+        pendingRunIdsRef.current = pendingRunIdsRef.current.filter((pendingId) => pendingId !== id);
         updateCells((prev) => {
             if (prev.length === 1) {
                 return prev.map((c) => (c.id === id
@@ -699,8 +703,6 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // executeCell looks cells up in cellsRef, which is refreshed after a render, so a new
     // cell is queued here and run by the effect below once it is part of the rendered state
-    const pendingRunIdsRef = useRef<string[]>([]);
-
     const addCodeCellAndRun = useCallback((index: number, content: string) => {
         const newCell = createCell('code', content);
         updateCells((prev) => {
