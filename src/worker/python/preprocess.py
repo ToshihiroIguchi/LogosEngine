@@ -23,8 +23,13 @@ STATIC_RESERVED_ARGS = frozenset({
     'prec', 'tol', 'solver', 'maxsteps', 'bisect', 'modules',
 })
 
-# Common variable names that are valid keywords only for dsolve.
-DSOLVE_ONLY_ARGS = frozenset({'n', 'x0'})
+# Keywords valid only for one function; ordinary variable names everywhere else.
+FUNC_ONLY_ARGS = {
+    'dsolve': frozenset({'n', 'x0', 'prep'}),
+    # forwarded to mpmath's findroot through **kwargs
+    'nsolve': frozenset({'verbose', 'norm'}),
+}
+_ALL_FUNC_ONLY_ARGS = frozenset().union(*FUNC_ONLY_ARGS.values())
 
 _SKIP_TYPES = (tokenize.NL, tokenize.COMMENT, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
 
@@ -36,9 +41,8 @@ def reserved_args(func_name):
     cached = _reserved_cache.get(func_name)
     if cached is not None:
         return cached
-    names = set(STATIC_RESERVED_ARGS)
-    if func_name == 'dsolve':
-        names |= DSOLVE_ONLY_ARGS
+    own = FUNC_ONLY_ARGS.get(func_name, frozenset())
+    names = set(STATIC_RESERVED_ARGS) | own
     try:
         import inspect
         import sympy
@@ -47,7 +51,7 @@ def reserved_args(func_name):
             if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
                 continue
             if p.default is not p.empty and p.name not in {'f', 'x', 'y', 'z', 't'}:
-                if p.name in DSOLVE_ONLY_ARGS and func_name != 'dsolve':
+                if p.name in _ALL_FUNC_ONLY_ARGS and p.name not in own:
                     continue
                 names.add(p.name)
     except Exception:
@@ -70,7 +74,8 @@ def _line_offsets(code):
 def preprocess_equation_syntax(code, mode='runtime'):
     """Rewrite `^` to `**` and `solve(lhs = rhs)` to an equation.
 
-    mode='runtime': `lhs = rhs` -> `lhs -(rhs)` (works everywhere, keeps columns close)
+    mode='runtime': `lhs = rhs` -> `(lhs )-( rhs)` (works everywhere; keeps line numbers, but
+                    columns after a rewritten `=` move right by 3 per equation on that line)
     mode='eq':      `lhs = rhs` -> `Eq(lhs, rhs)` (readable, used for exported notebooks)
     """
     try:
@@ -132,13 +137,18 @@ def preprocess_equation_syntax(code, mode='runtime'):
                     p1.type == tokenize.NAME and p1.string not in _KEYWORDS_NOT_CALLS
                     or p1.exact_type in (tokenize.RPAR, tokenize.RSQB)
                 )
-            stack.append({'kind': et, 'func': func, 'is_call': is_call, 'arg_start': None})
+            stack.append({'kind': et, 'func': func, 'is_call': is_call, 'arg_start': None, 'lambda': False})
         elif et in (tokenize.RPAR, tokenize.RSQB, tokenize.RBRACE):
             if stack:
                 stack.pop()
         elif et == tokenize.COMMA:
             if stack:
                 stack[-1]['arg_start'] = None
+                stack[-1]['lambda'] = False
+        elif tok.type == tokenize.NAME and tok.string == 'lambda':
+            # `=` in a lambda's parameter list is a default value, not an equation
+            if stack:
+                stack[-1]['lambda'] = True
         elif et == tokenize.CIRCUMFLEX:
             edits.append((pos(tok.start), pos(tok.end), '**'))
         elif et == tokenize.CIRCUMFLEXEQUAL:
@@ -148,6 +158,8 @@ def preprocess_equation_syntax(code, mode='runtime'):
             if owner is None:
                 continue
             top = stack[-1]
+            if top.get('lambda'):
+                continue
             # keyword argument: `NAME =` directly inside the call, preceded by `(` or `,`
             if top is owner:
                 p1 = prev_sig(si)
@@ -174,7 +186,9 @@ def preprocess_equation_syntax(code, mode='runtime'):
                 edits.append((left, right, ', '))
                 edits.append((end_pos, end_pos, ')'))
             else:
-                edits.append((pos(tok.start), pos(tok.end), '-('))
+                # Parenthesize the left side too: `x | y = 1` must mean (x | y) - 1, as Eq(x | y, 1) does
+                edits.append((arg_start, arg_start, '('))
+                edits.append((pos(tok.start), pos(tok.end), ')-('))
                 edits.append((end_pos, end_pos, ')'))
 
     if not edits:

@@ -70,13 +70,14 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
                 monaco.KeyMod.Shift | monaco.KeyCode.Enter,
                 monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter
             ],
-            run: async () => {
+            run: () => {
                 const { id: currentId, type: currentType } = cellRef.current;
                 if (currentType === 'markdown') {
                     setCellEditing(currentId, false);
                 } else {
-                    await executeCell(currentId);
+                    void executeCell(currentId);
                 }
+                // Move on at once: waiting for the run would steal focus from wherever the user went meanwhile
                 selectNextCell(currentId);
             }
         });
@@ -245,7 +246,7 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
         readOnly: cell.isExecuting
     }), [cell.isExecuting]);
 
-    const handleExecute = async (e: React.MouseEvent) => {
+    const handleExecute = (e: React.MouseEvent) => {
         e.stopPropagation();
 
         if (cell.isExecuting) {
@@ -256,7 +257,7 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
         if (cell.type === 'markdown') {
             setCellEditing(cell.id, false);
         } else {
-            await executeCell(cell.id);
+            void executeCell(cell.id);
         }
         selectNextCell(cell.id);
     };

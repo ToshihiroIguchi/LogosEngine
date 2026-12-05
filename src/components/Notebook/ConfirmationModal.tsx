@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import { useDarkMode } from '../../hooks/useDarkMode';
 import { useModal } from '../../hooks/useModal';
@@ -25,6 +25,12 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     const [isWorking, setIsWorking] = useState(false);
     const [error, setError] = useState<string | null>(null);
     useModal(isOpen, onClose, dialogRef);
+    // The component stays mounted while closed: start every opening without the last error
+    useEffect(() => {
+        if (!isOpen) return;
+        setError(null);
+        setIsWorking(false);
+    }, [isOpen]);
     if (!isOpen) return null;
 
     const handleConfirm = async () => {
