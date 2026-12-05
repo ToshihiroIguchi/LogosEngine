@@ -46,6 +46,7 @@ export function normalizeOutput(raw: unknown): Output | null {
     if (typeof raw.errorName === 'string') output.errorName = raw.errorName;
     if (typeof raw.lineNo === 'number' && Number.isInteger(raw.lineNo) && raw.lineNo > 0) output.lineNo = raw.lineNo;
     if (raw.isResult === true) output.isResult = true;
+    if (raw.mathActions === true) output.mathActions = true;
     if (raw.stream === 'stdout' || raw.stream === 'stderr') output.stream = raw.stream;
     if (Array.isArray(raw.missingVariables)) {
         output.missingVariables = raw.missingVariables.filter(

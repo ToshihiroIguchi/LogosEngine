@@ -28,6 +28,11 @@ describe('normalizeOutput', () => {
         expect(out?.lineNo).toBeUndefined();
     });
 
+    it('keeps the mathActions flag only when it is exactly true', () => {
+        expect(normalizeOutput({ type: 'latex', value: 'x', isResult: true, mathActions: true })?.mathActions).toBe(true);
+        expect(normalizeOutput({ type: 'latex', value: 'x', mathActions: 'yes' })?.mathActions).toBeUndefined();
+    });
+
     it('allows an error without a message', () => {
         expect(normalizeOutput({ type: 'error', errorName: 'AssertionError' })?.value).toBe('');
     });

@@ -697,6 +697,10 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, [execute, updateCells, updateCellsTransient, patchStoredCell]);
 
+    // executeCell looks cells up in cellsRef, which is refreshed after a render, so a new
+    // cell is queued here and run by the effect below once it is part of the rendered state
+    const pendingRunIdsRef = useRef<string[]>([]);
+
     const addCodeCellAndRun = useCallback((index: number, content: string) => {
         const newCell = createCell('code', content);
         updateCells((prev) => {
@@ -704,13 +708,18 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             next.splice(index + 1, 0, newCell);
             return next;
         });
-        // cellsRef is only refreshed after the next render; executeCell looks the cell up there
-        const synced = [...cellsRef.current];
-        synced.splice(index + 1, 0, newCell);
-        cellsRef.current = synced;
-        void executeCell(newCell.id);
+        pendingRunIdsRef.current.push(newCell.id);
         return newCell.id;
-    }, [createCell, updateCells, executeCell]);
+    }, [createCell, updateCells]);
+
+    useEffect(() => {
+        if (pendingRunIdsRef.current.length === 0) return;
+        const pending = pendingRunIdsRef.current;
+        pendingRunIdsRef.current = [];
+        for (const id of pending) {
+            if (cells.some((c) => c.id === id)) void executeCell(id);
+        }
+    }, [cells, executeCell]);
 
     const executeAll = useCallback(async () => {
         const generation = ++runGenerationRef.current;

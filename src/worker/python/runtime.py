@@ -91,13 +91,17 @@ def _latexable(val, depth=0):
 def _supports_math_actions(val):
     """True if expand/factor/simplify/N can be applied to this value.
 
-    Only scalar expressions qualify. Solution lists and dicts, equations, sets
-    and matrices would make those functions fail (or mean something else).
+    Scalar expressions and matrices qualify. Lists, dicts and sets (for example
+    solution lists) make N() and expand() raise, and equations mean something
+    else. Plain integers and floats are skipped because every action would be
+    a no-op on them.
     """
     import sympy
-    if isinstance(val, bool):
-        return False
-    return isinstance(val, (sympy.Expr, int, float))
+    if isinstance(val, sympy.MatrixBase):
+        return True
+    if isinstance(val, sympy.Expr):
+        return not (val.is_Integer or val.is_Float)
+    return False
 
 
 def render_value(val):
