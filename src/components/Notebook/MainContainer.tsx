@@ -146,19 +146,19 @@ export const MainContainer: React.FC = () => {
                             </div>
                         )}
 
-                        <div className="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider">
+                        <div className="flex items-center gap-1.5 px-2 py-1 rounded-sm text-[10px] font-bold uppercase tracking-wider">
                             {saveStatus === 'error' ? (
-                                <div className="flex items-center gap-1.5 text-red-600 bg-red-50 px-2 py-0.5 rounded-full border border-red-100" title={saveError ?? undefined} role="alert">
+                                <div className="flex items-center gap-1.5 text-red-600 bg-red-50 px-2 py-0.5 rounded-sm border border-red-100" title={saveError ?? undefined} role="alert">
                                     <AlertTriangle size={12} />
                                     <span>Not saved</span>
                                 </div>
                             ) : saveStatus === 'saving' ? (
-                                <div className="flex items-center gap-1.5 text-amber-500 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100/50">
+                                <div className="flex items-center gap-1.5 text-amber-500 bg-amber-50 px-2 py-0.5 rounded-sm border border-amber-100/50">
                                     <CloudUpload size={12} className="animate-bounce" />
                                     <span>Saving...</span>
                                 </div>
                             ) : (
-                                <div className="flex items-center gap-1.5 text-green-500 bg-green-50 px-2 py-0.5 rounded-full border border-green-100/50">
+                                <div className="flex items-center gap-1.5 text-green-500 bg-green-50 px-2 py-0.5 rounded-sm border border-green-100/50">
                                     <CheckCircle2 size={12} />
                                     <span>Saved</span>
                                 </div>
@@ -169,7 +169,7 @@ export const MainContainer: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-2">
                     {initError ? (
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-red-50 rounded-full border border-red-200" role="alert" title={initError}>
+                        <div className="flex items-center gap-2 px-3 py-1.5 bg-red-50 rounded-sm border border-red-200" role="alert" title={initError}>
                             <span className="text-xs font-semibold text-red-600">Engine error</span>
                             <button
                                 onClick={retryInit}
@@ -179,12 +179,12 @@ export const MainContainer: React.FC = () => {
                             </button>
                         </div>
                     ) : !isReady ? (
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 rounded-full border border-amber-100/50">
+                        <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 rounded-sm border border-amber-100/50">
                             <Loader2 className="animate-spin text-amber-500" size={14} />
                             <span className="text-xs font-semibold text-amber-600">Initializing...</span>
                         </div>
                     ) : graphicsError ? (
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-orange-50 rounded-full border border-orange-200" role="alert" title={graphicsError}>
+                        <div className="flex items-center gap-2 px-3 py-1.5 bg-orange-50 rounded-sm border border-orange-200" role="alert" title={graphicsError}>
                             <span className="text-xs font-semibold text-orange-700">Plotting unavailable</span>
                             <button
                                 onClick={retryGraphics}
@@ -194,12 +194,12 @@ export const MainContainer: React.FC = () => {
                             </button>
                         </div>
                     ) : !isGraphicsReady ? (
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 rounded-full border border-blue-100/50">
+                        <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 rounded-sm border border-blue-100/50">
                             <Loader2 className="animate-spin text-blue-500" size={14} />
                             <span className="text-xs font-semibold text-blue-600">Engine Ready</span>
                         </div>
                     ) : (
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-green-50 rounded-full border border-green-100/50">
+                        <div className="flex items-center gap-2 px-3 py-1.5 bg-green-50 rounded-sm border border-green-100/50">
                             <CheckCircle2 className="text-green-500" size={14} />
                             <span className="text-xs font-semibold text-green-600">Ready</span>
                         </div>
@@ -345,7 +345,7 @@ export const MainContainer: React.FC = () => {
                             >
                                 Legal & Risk
                             </button>
-                            <div className="flex items-center gap-1.5 px-3 py-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-full shadow-sm cursor-help hover:border-blue-300 dark:hover:border-blue-900 transition-colors">
+                            <div className="flex items-center gap-1.5 px-3 py-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-sm shadow-sm cursor-help hover:border-blue-300 dark:hover:border-blue-900 transition-colors">
                                 <Info size={12} className="text-blue-500" /><span className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-tighter">Computational Notebook Environment</span>
                             </div>
                         </div>
