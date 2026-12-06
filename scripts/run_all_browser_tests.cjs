@@ -291,6 +291,23 @@ async function runTestSuite() {
         const fxOnSolveList = await page.evaluate(() => document.querySelectorAll('button[title="Math actions"]').length);
         recordResult('Suite 5', 'No fx Menu For A Solution List', fxOnSolveList === 0, `fx buttons: ${fxOnSolveList}`);
 
+        // Any live result, a solution list included, can be reused: "Use in new cell" adds Out[n] without running it
+        const useResult = await page.evaluate(async () => {
+            const label = document.querySelector('[data-testid="out-label"]')?.textContent || '';
+            const menu = document.querySelector('[data-testid="use-result-menu"]');
+            if (!menu) return { ok: false, why: 'no use-result menu' };
+            menu.click();
+            await new Promise(r => setTimeout(r, 300));
+            const item = document.querySelector('[data-testid="use-result-new-cell"]');
+            if (!item) return { ok: false, why: 'no "Use in new cell" item' };
+            item.click();
+            await new Promise(r => setTimeout(r, 1500));
+            const n = (label.match(/\d+/) || [])[0];
+            const texts = Array.from(document.querySelectorAll('.view-lines')).map(v => v.innerText.replace(/ /g, ' ').trim());
+            return { ok: !!n && texts.includes(`Out[${n}]`), why: `label=${label} cells=${JSON.stringify(texts.slice(0, 3))}` };
+        });
+        recordResult('Suite 5', 'Use In New Cell Inserts Out[n]', useResult.ok, useResult.why);
+
         // Choosing an fx action inserts a cell and runs it at once
         await runCodeInFirstCell('expand((x + 1)**2)');
         const fxClicked = await page.evaluate(async () => {

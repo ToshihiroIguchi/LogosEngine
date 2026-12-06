@@ -79,6 +79,25 @@ simplify(expr)
 # Output: 1
 ```
 
+### 5. Reusing Results
+Use an earlier result in a new calculation.
+
+```python
+roots = solve(x**2 - 5*x + 6, x)   # assign it to a variable
+sum(roots)
+# Output: 5
+```
+
+| Reference | Meaning |
+|---|---|
+| `Out[n]` or `_n` | The result labelled `Out [n]:` |
+| `_` | The most recent result |
+
+- Click an `Out [n]:` label to copy `Out[n]` to the clipboard.
+- The result toolbar has **Use in new cell** (adds a cell that starts with `Out[n]`) and **Copy reference**. The **fx** menu applies `expand`, `factor`, `simplify` or `N` to the result and runs it right away.
+- `n` changes every time a cell runs, so prefer a variable for values you use more than once.
+- After a page reload the engine starts empty: run the cells again before using their results or variables. A greyed-out `Out [n]:` label marks a result restored from storage that cannot be referenced yet.
+
 ## Local Development Setup
 
 To run Logos Engine locally or contribute to development:

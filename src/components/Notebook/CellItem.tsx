@@ -133,6 +133,12 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
 
         // Newly created cells ask for focus before the editor exists
         if (focusedCellIdRef.current === cellId) {
+            // A cell created with content (e.g. "Out[3]") is continued after that content
+            const model = editor.getModel();
+            if (model) {
+                const lastLine = model.getLineCount();
+                editor.setPosition({ lineNumber: lastLine, column: model.getLineMaxColumn(lastLine) });
+            }
             editor.focus();
             setFocusedCellId(null);
             registerInsertHandler(cellId, handleInsert);
@@ -209,6 +215,7 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
     const isQueued = cell.isExecuting && (!isReady || (needsGraphics && !isGraphicsReady));
     const isEditing = cell.isEditing !== false; // For Markdown: true=edit, false=preview
     const showOutputs = cell.type === 'code' || !isEditing;
+    const resultIsLive = isResultLive(cell.executionCount);
 
     const editorOptions = React.useMemo<editor.IStandaloneEditorConstructionOptions>(() => ({
         minimap: { enabled: false },
@@ -410,15 +417,22 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
                             <ResultView
                                 outputs={cell.outputs}
                                 executionCount={cell.executionCount}
+                                // Out[n] only exists for results computed in this engine session, not for
+                                // outputs restored from storage, so reuse actions are not offered for those
+                                isLive={resultIsLive}
                                 onFixError={handleFixError}
                                 onClear={() => clearCellOutput(cell.id)}
-                                // Out[n] only exists for results computed in this engine session, not for
-                                // outputs restored from storage, so the fx actions are not offered for those
-                                onMathAction={isResultLive(cell.executionCount) ? (action) => {
+                                onMathAction={resultIsLive ? (action) => {
                                     if (typeof cell.executionCount !== 'number') return;
                                     const newContent = `${action}(Out[${cell.executionCount}])`;
                                     // Insert the cell after this one and run it right away
                                     const newId = addCodeCellAndRun(index, newContent);
+                                    setFocusedCellId(newId);
+                                } : undefined}
+                                onUseResult={resultIsLive ? () => {
+                                    if (typeof cell.executionCount !== 'number') return;
+                                    // Not run: the user goes on typing after the reference
+                                    const newId = addCell('code', index, `Out[${cell.executionCount}]`);
                                     setFocusedCellId(newId);
                                 } : undefined}
                             />

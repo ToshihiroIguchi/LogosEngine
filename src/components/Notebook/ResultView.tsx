@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ChevronDown, Code, Table, FileText, Eraser } from 'lucide-react';
+import { Copy, Check, ChevronDown, Code, Table, FileText, Eraser, CornerDownRight } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Output } from '../../types';
@@ -8,12 +8,70 @@ import { cn } from '../../lib/utils';
 interface CellOutputProps {
     outputs: Output[];
     executionCount?: number;
+    /** The result is still in the engine's Out[n] (false for outputs restored from storage). */
+    isLive?: boolean;
     onFixError?: (variables: string[]) => void;
     onMathAction?: (action: string) => void;
+    /** Inserts a new cell that refers to this result as Out[n], without running it. */
+    onUseResult?: () => void;
     onClear?: () => void;
 }
 
-export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount, onFixError, onMathAction, onClear }) => {
+/** Copies text and reports success for a short while, for the check mark feedback. */
+function useCopy(): [boolean, (text: string) => Promise<boolean>] {
+    const [copied, setCopied] = useState(false);
+    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(() => () => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+    }, []);
+    const copy = async (text: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch (err) {
+            console.error('Failed to copy text: ', err);
+            return false;
+        }
+        setCopied(true);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 2000);
+        return true;
+    };
+    return [copied, copy];
+}
+
+const OutLabel: React.FC<{ executionCount?: number; isLive: boolean }> = ({ executionCount, isLive }) => {
+    const [copied, copy] = useCopy();
+    const labelClass = "text-[11px] font-bold font-mono tracking-tighter whitespace-nowrap";
+
+    if (!executionCount) {
+        return <span className={cn(labelClass, "text-gray-400 dark:text-slate-400")}>Out:</span>;
+    }
+    if (!isLive) {
+        // Restored from storage or from before an engine restart: Out[n] does not exist in the engine
+        return (
+            <span
+                className={cn(labelClass, "text-gray-300 dark:text-slate-600 cursor-help")}
+                title={`Out[${executionCount}] is not available in this session. Run the cell again to use this result.`}
+                data-testid="out-label-stale"
+            >
+                {`Out [${executionCount}]:`}
+            </span>
+        );
+    }
+    return (
+        <button
+            type="button"
+            onClick={() => void copy(`Out[${executionCount}]`)}
+            className={cn(labelClass, "text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer")}
+            title={`Copy Out[${executionCount}] to use this result in another cell`}
+            data-testid="out-label"
+        >
+            {copied ? 'Copied' : `Out [${executionCount}]:`}
+        </button>
+    );
+};
+
+export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount, isLive = false, onFixError, onMathAction, onUseResult, onClear }) => {
     // Errors are always shown, even when Python gave them no message (assert False, raise ValueError())
     const validOutputs = outputs.filter(o => o.type === 'error' || (o.value && o.value.trim().length > 0));
 
@@ -21,17 +79,17 @@ export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount,
 
     return (
         <div className="mt-1 space-y-4 border-l-2 border-gray-100 dark:border-slate-700 pl-4 py-2 bg-gray-50/30 dark:bg-slate-800/30 rounded-r-lg">
-            {validOutputs.map((output, idx) => (
-                <div key={`${output.timestamp}-${idx}`} className="group relative flex gap-4 animate-in fade-in slide-in-from-top-1 duration-300">
-                    <div className="flex-shrink-0 w-12 pt-1 text-right">
-                        {output.isResult && (
-                            <span className="text-[10px] font-bold text-gray-400 dark:text-slate-400 font-mono tracking-tighter opacity-80">
-                                {executionCount ? `Out [${executionCount}]:` : 'Out:'}
-                            </span>
-                        )}
+            {validOutputs.map((output, idx) => {
+                const canReuse = output.type !== 'image' && !!output.isResult && isLive && !!executionCount;
+                const showUseMenu = canReuse && !!onUseResult;
+                const showMathMenu = canReuse && !!output.mathActions && !!onMathAction;
+                return (
+                <div key={`${output.timestamp}-${idx}`} className="group/output relative flex gap-4 animate-in fade-in slide-in-from-top-1 duration-300">
+                    <div className="flex-shrink-0 w-14 pt-1 text-right">
+                        {output.isResult && <OutLabel executionCount={executionCount} isLive={isLive} />}
                     </div>
 
-                    <div className="flex-1 min-w-0 flex flex-col gap-1 relative pr-10">
+                    <div className="flex-1 min-w-0 flex flex-col gap-1 relative pr-10 [@media(hover:none)]:pr-0">
                         {output.type === 'latex' ? (
                             <LatexRenderer value={output.value} fallback={output.rawText} />
                         ) : output.type === 'image' ? (
@@ -105,11 +163,19 @@ export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount,
                         {/* Unified Toolbar */}
                         {/* Plots have nothing to copy as text, but can still be cleared */}
                         {(output.type !== 'image' || onClear) && (
-                            <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+                            // Hidden until hover and floating over the output; on touch screens (no hover) it is
+                            // always shown, below the output so that it does not cover the result
+                            <div className="absolute top-0 right-0 opacity-0 group-hover/output:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:self-end transition-opacity z-10">
                                 <div className="flex items-center gap-0.5 p-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border border-gray-200 dark:border-slate-700 rounded-lg shadow-sm">
-                                    {output.type !== 'image' && output.isResult && output.mathActions && onMathAction && executionCount && (
+                                    {showUseMenu && (
                                         <>
-                                            <MathActionMenu onAction={onMathAction} />
+                                            <UseResultMenu executionCount={executionCount!} onUse={onUseResult!} />
+                                            <div className="w-px h-3 bg-gray-200 dark:bg-slate-700 mx-1" />
+                                        </>
+                                    )}
+                                    {showMathMenu && (
+                                        <>
+                                            <MathActionMenu onAction={onMathAction!} />
                                             <div className="w-px h-3 bg-gray-200 dark:bg-slate-700 mx-1" />
                                         </>
                                     )}
@@ -125,7 +191,8 @@ export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount,
                         )}
                     </div>
                 </div>
-            ))}
+                );
+            })}
         </div>
     );
 };
@@ -140,31 +207,82 @@ const ClearButton: React.FC<{ onClear: () => void }> = ({ onClear }) => (
     </button>
 );
 
-const CopyMenu: React.FC<{ output: Output }> = ({ output }) => {
-    const [isOpen, setIsOpen] = useState(false);
-    const [copied, setCopied] = useState(false);
-    const menuRef = useRef<HTMLDivElement>(null);
-
-    const handleCopy = async (text: string) => {
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopied(true);
-            setIsOpen(false);
-            setTimeout(() => setCopied(false), 2000);
-        } catch (err) {
-            console.error('Failed to copy text: ', err);
-        }
-    };
-
+/** Closes a dropdown when the user presses outside it. */
+function useOutsideClose(menuRef: React.RefObject<HTMLDivElement | null>, close: () => void) {
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
             if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-                setIsOpen(false);
+                close();
             }
         };
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
+    }, [menuRef, close]);
+}
+
+const menuItemClass = "w-full text-left px-3 py-2 text-xs text-gray-700 dark:text-gray-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center gap-2 transition-colors font-medium";
+
+const UseResultMenu: React.FC<{ executionCount: number; onUse: () => void }> = ({ executionCount, onUse }) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const [copied, copy] = useCopy();
+    const menuRef = useRef<HTMLDivElement>(null);
+    const close = React.useCallback(() => setIsOpen(false), []);
+    useOutsideClose(menuRef, close);
+    const ref = `Out[${executionCount}]`;
+
+    return (
+        <div className={cn("relative", isOpen ? 'z-50' : '')} ref={menuRef}>
+            <button
+                onClick={() => setIsOpen(!isOpen)}
+                className="p-1 px-1.5 text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded transition-colors flex items-center gap-1"
+                title={`Use this result (${ref}) in another calculation`}
+                data-testid="use-result-menu"
+            >
+                {copied ? <Check size={14} className="text-green-500" /> : <CornerDownRight size={14} />}
+                <ChevronDown size={10} className={`transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isOpen && (
+                <div className="absolute top-full right-0 mt-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg shadow-xl z-50 py-1 min-w-[180px] animate-in fade-in zoom-in-95 duration-150">
+                    <div className="px-3 py-1 text-[10px] font-bold text-gray-400 uppercase tracking-wider border-b border-gray-50 dark:border-slate-800 mb-1">
+                        Use as <span className="font-mono normal-case">{ref}</span>
+                    </div>
+                    <button
+                        onClick={() => {
+                            onUse();
+                            setIsOpen(false);
+                        }}
+                        className={menuItemClass}
+                        data-testid="use-result-new-cell"
+                    >
+                        <CornerDownRight size={12} className="text-blue-400" />
+                        Use in new cell
+                    </button>
+                    <button
+                        onClick={async () => {
+                            if (await copy(ref)) setIsOpen(false);
+                        }}
+                        className={menuItemClass}
+                    >
+                        <Copy size={12} className="text-blue-400" />
+                        Copy reference
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+};
+
+const CopyMenu: React.FC<{ output: Output }> = ({ output }) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const [copied, copy] = useCopy();
+    const menuRef = useRef<HTMLDivElement>(null);
+    const close = React.useCallback(() => setIsOpen(false), []);
+    useOutsideClose(menuRef, close);
+
+    const handleCopy = async (text: string) => {
+        if (await copy(text)) setIsOpen(false);
+    };
 
     return (
         <div
@@ -227,16 +345,8 @@ interface MathActionMenuProps {
 const MathActionMenu: React.FC<MathActionMenuProps> = ({ onAction }) => {
     const [isOpen, setIsOpen] = useState(false);
     const menuRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        const handleClickOutside = (event: MouseEvent) => {
-            if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-                setIsOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
+    const close = React.useCallback(() => setIsOpen(false), []);
+    useOutsideClose(menuRef, close);
 
     const actions = [
         { label: 'Expand', value: 'expand', icon: 'Expand' },

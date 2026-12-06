@@ -55,7 +55,8 @@ export interface NotebookActions {
     setFocusedCellId: (id: string | null) => void;
     retryInit: () => void;
     retryGraphics: () => void;
-    addCell: (type: 'code' | 'markdown', index?: number) => string;
+    /** Inserts a cell after `index` (at the end when omitted), optionally with initial content. */
+    addCell: (type: 'code' | 'markdown', index?: number, content?: string) => string;
     /** Inserts a code cell after `index` and runs it right away. */
     addCodeCellAndRun: (index: number, content: string) => string;
     updateCell: (id: string, content: string) => void;
@@ -575,8 +576,8 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         isEditing: type === 'markdown'
     }), []);
 
-    const addCell = useCallback((type: 'code' | 'markdown', index?: number) => {
-        const newCell = createCell(type);
+    const addCell = useCallback((type: 'code' | 'markdown', index?: number, content?: string) => {
+        const newCell = createCell(type, content);
         updateCells((prev) => {
             if (index === undefined) return [...prev, newCell];
             const next = [...prev];
