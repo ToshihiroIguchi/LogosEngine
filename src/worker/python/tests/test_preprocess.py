@@ -120,9 +120,17 @@ def test_lhs_is_parenthesized(ns, pp):
     assert pp('solve(x | y = 1)') == 'solve((x | y )-( 1))'
 
 
-def test_lambda_default_untouched(pp):
-    code = 'solve(lambda a=1: a, x)'
+@pytest.mark.parametrize('code', [
+    'solve(lambda a=1: a, x)',
+    'solve(lambda a=1, b=2: a + b, x)',
+    'nsolve(lambda a, b=2: a - b, 1)',
+])
+def test_lambda_default_untouched(pp, code):
     assert pp(code) == code
+
+
+def test_equation_after_lambda_still_rewritten(pp):
+    assert pp('solve(lambda a=1, b=2: a, x = 1)') == 'solve(lambda a=1, b=2: a, (x )-( 1))'
 
 @pytest.mark.parametrize('name', ['norm', 'verbose', 'prep'])
 def test_function_only_kwargs_are_equations_in_solve(pp, name):
