@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { randomUUID } from '../utils/uuid';
+import { getCompletionTarget } from '../utils/completionContext';
 import type {
     WorkerInitMessage, WorkerRequest, WorkerResponse, WorkerNotification, CompletionResponse
 } from '../worker/workerTypes';
@@ -15,16 +16,6 @@ const SOFT_INTERRUPT_RESEND_MS = 200;
 const SIGINT = 2;
 /** Slot of the cancel buffer where the worker publishes the running cell's epoch. */
 const RUNNING_EPOCH_SLOT = 1;
-
-/** Extracts the identifier prefix right before the cursor. Returns null when completing an attribute (after '.'). */
-function getCompletionPrefix(code: string, position: number): string | null {
-    const before = code.slice(0, position);
-    const match = before.match(/([A-Za-z_]\w*)$/);
-    const prefix = match ? match[1] : '';
-    const preceding = before.slice(0, before.length - prefix.length);
-    if (/\.\s*$/.test(preceding)) return null;
-    return prefix;
-}
 
 function errorResponse(id: string, message: string, interrupted = false): WorkerResponse {
     return {
@@ -262,11 +253,11 @@ export function usePyodide(onEngineReset?: () => void) {
     }, [send]);
 
     const getCompletions = useCallback(async (code: string, position: number, notebookId?: string): Promise<CompletionResponse> => {
-        const prefix = getCompletionPrefix(code, position);
-        if (prefix === null || prefix.length === 0) return { id: '', completions: [] };
+        const target = getCompletionTarget(code, position);
+        if (!target) return { id: '', completions: [] };
 
         const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), COMPLETION_TIMEOUT_MS));
-        const response = await Promise.race([send({ action: 'GET_COMPLETIONS', code: prefix, notebookId }), timeout]);
+        const response = await Promise.race([send({ action: 'GET_COMPLETIONS', code: target.text, notebookId }), timeout]);
         return { id: '', completions: response?.completions ?? [] };
     }, [send]);
 

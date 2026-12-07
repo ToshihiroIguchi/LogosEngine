@@ -60,8 +60,10 @@ export type WorkerMessage = WorkerResponse | WorkerNotification;
 
 export interface CompletionItem {
     label: string;
-    kind: 'Function' | 'Variable' | 'Class' | 'Module' | 'Keyword';
+    kind: 'Function' | 'Variable' | 'Class' | 'Module' | 'Keyword' | 'Property';
     detail?: string;
+    /** Accepting it should insert a call, name(|): the object is callable and not a namespace. */
+    call?: boolean;
     documentation?: string;
 }
 
