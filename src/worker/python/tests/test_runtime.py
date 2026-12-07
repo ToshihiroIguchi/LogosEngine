@@ -213,6 +213,54 @@ def test_completions_need_prefix(ns, ctx):
     assert 'solve' in labels
 
 
+def _completions(ns, ctx, text):
+    return {c['label']: c for c in ns['_get_completions'](text, ctx)}
+
+
+def test_attribute_completions_follow_name_chains(ns, ctx):
+    run(ns, ctx, "M = Matrix([[1, 2], [3, 4]])\nx = symbols('x')")
+    det = _completions(ns, ctx, 'M.de')['det']
+    assert det['kind'] == 'Function' and det['call'] and not det['detail'].startswith('(self')
+    assert 'subs' in _completions(ns, ctx, 'x.su')
+    assert 'Half' in _completions(ns, ctx, 'S.Ha')
+    # Right after the dot every public attribute is offered, private ones only on request
+    everything = _completions(ns, ctx, 'M.')
+    assert 'transpose' in everything and not any(n.startswith('_') for n in everything)
+    assert '__class__' in _completions(ns, ctx, 'M.__cl')
+
+
+def test_attribute_completions_never_run_properties(ns, ctx):
+    calls = []
+
+    class Slow:
+        @property
+        def heavy(self):
+            calls.append(1)
+            return 'abc'
+
+    ctx['obj'] = Slow()
+    entry = _completions(ns, ctx, 'obj.hea')['heavy']
+    assert entry['kind'] == 'Property' and not entry['call']
+    # A property is not followed further: its value is unknown without running it
+    assert ns['_get_completions']('obj.heavy.', ctx) == []
+    assert calls == []
+
+
+def test_attribute_completions_reject_unknown_or_invalid(ns, ctx):
+    assert ns['_get_completions']('nosuchname.a', ctx) == []
+    assert ns['_get_completions']('1.5', ctx) == []
+    assert ns['_get_completions']('M.(', ctx) == []
+
+
+def test_completions_mark_calls(ns, ctx):
+    run(ns, ctx, "x = symbols('x')")
+    names = _completions(ns, ctx, 'so')
+    assert names['solve']['call']
+    assert not _completions(ns, ctx, 'x')['x']['call']
+    # S is callable but mostly used as a namespace (S.Half)
+    assert not _completions(ns, ctx, 'S')['S']['call']
+
+
 def test_search_docs_defers_html(ns, ctx):
     res = ns['_search_docs']('integrate', ctx)
     assert res['symbols'] and res['symbols'][0]['name'] == 'integrate'

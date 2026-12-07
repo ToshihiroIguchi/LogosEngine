@@ -240,7 +240,8 @@ const CellItemImpl: React.FC<CellItemProps> = ({ cell, index }) => {
         overviewRulerBorder: false,
         suggest: {
             showKeywords: true,
-            showSnippets: false,
+            // Palette templates (integrate, limit, ...) are offered as snippets
+            showSnippets: true,
         },
         quickSuggestions: {
             other: true,

@@ -718,34 +718,141 @@ def _search_docs(query, ctx):
 # Completions and variables
 # ---------------------------------------------------------------------------
 
-def _get_completions(prefix, ctx):
+_COMPLETION_LIMIT = 200
+# Objects such as Matrix have ~350 attributes; all are sent so the editor can filter them
+_ATTRIBUTE_LIMIT = 1000
+_SIGNATURE_LIMIT = 40
+_IDENTIFIER_RE = _re.compile(r'[A-Za-z_]\w*\Z')
+# Callable objects that are used as namespaces (S.Half), so a call should not be suggested
+_NAMESPACE_CALLABLES = {'SingletonRegistry'}
+_METHOD_TYPES = (staticmethod, classmethod)
+_CHEAP_DESCRIPTORS = ('member_descriptor', 'getset_descriptor')
+
+
+def _wants_call(obj):
+    """Whether accepting the completion should insert a call: name(|)."""
+    if inspect.ismodule(obj) or not callable(obj):
+        return False
+    return type(obj).__name__ not in _NAMESPACE_CALLABLES
+
+
+def _describe(name, obj, with_signature):
+    kind = 'Variable'
+    if inspect.ismodule(obj):
+        kind = 'Module'
+    elif callable(obj):
+        kind = 'Class' if inspect.isclass(obj) else 'Function'
+    detail = ''
+    if kind == 'Function' and with_signature:
+        try:
+            detail = str(inspect.signature(obj))
+        except Exception:
+            pass
+    elif kind == 'Variable':
+        detail = type(obj).__name__
+    is_dunder = name.startswith('__') and name.endswith('__')
+    return {'label': name, 'kind': kind, 'detail': detail, 'call': not is_dunder and _wants_call(obj)}
+
+
+def _resolve_static(obj, name):
+    """Looks up an attribute without running property code, so completion can never be slow.
+
+    Raises LookupError for a computed attribute (property and the like), which is not followed.
+    """
+    try:
+        value = inspect.getattr_static(obj, name)
+    except AttributeError:
+        # Dynamic attributes (__getattr__), e.g. lazily loaded submodules
+        if inspect.ismodule(obj):
+            return getattr(obj, name)
+        raise LookupError(name)
+    if _is_computed(value):
+        raise LookupError(name)
+    if isinstance(value, _METHOD_TYPES) or inspect.isroutine(value) or type(value).__name__ in _CHEAP_DESCRIPTORS:
+        # Binding a method or reading a slot runs no user code
+        return value if inspect.isfunction(value) else getattr(obj, name)
+    if inspect.isclass(value) or inspect.ismodule(value) or not hasattr(type(value), '__get__'):
+        return value
+    # Any other descriptor may run arbitrary code
+    raise LookupError(name)
+
+
+def _is_computed(value):
+    """property and cached_property: reading them may be expensive (e.g. Matrix.is_positive_definite)."""
+    return isinstance(value, property) or type(value).__name__ == 'cached_property'
+
+
+def _describe_attribute(owner, name, with_signature):
+    """Completion entry for owner.name, classified without evaluating properties."""
+    try:
+        raw = inspect.getattr_static(owner, name)
+    except AttributeError:
+        raw = None
+    if raw is not None and _is_computed(raw):
+        return {'label': name, 'kind': 'Property', 'detail': 'property', 'call': False}
+    try:
+        value = _resolve_static(owner, name)
+    except Exception:
+        return {'label': name, 'kind': 'Property', 'detail': '', 'call': False}
+    entry = _describe(name, value, with_signature)
+    # Methods looked up on an instance are shown as bound: drop "self"
+    if entry['detail'].startswith('(self') and not inspect.isclass(owner):
+        entry['detail'] = '(' + entry['detail'][5:].lstrip(', ')
+    return entry
+
+
+def _get_attribute_completions(path, prefix, ctx):
+    head, *rest = path
+    if head in ctx:
+        obj = ctx[head]
+    elif hasattr(builtins, head):
+        obj = getattr(builtins, head)
+    else:
+        return []
+    for part in rest:
+        obj = _resolve_static(obj, part)
+    show_private = prefix.startswith('_')
+    names = sorted(
+        n for n in dir(obj)
+        if n.startswith(prefix) and (show_private or not n.startswith('_'))
+    )[:_ATTRIBUTE_LIMIT]
+    completions = []
+    for name in names:
+        try:
+            completions.append(_describe_attribute(obj, name, len(completions) < _SIGNATURE_LIMIT))
+        except Exception:
+            pass
+    return completions
+
+
+def _get_completions(text, ctx):
+    """Completions for a name ("sol") or an attribute chain ("M.de", "np.linalg.").
+
+    Only names are looked up, nothing is called, so a completion never runs user code.
+    """
+    *path, prefix = text.split('.')
+    if prefix and not _IDENTIFIER_RE.match(prefix):
+        return []
+    if path:
+        if not all(_IDENTIFIER_RE.match(p) for p in path):
+            return []
+        try:
+            return _get_attribute_completions(path, prefix, ctx)
+        except Exception:
+            return []
     if not prefix:
         return []
     names = sorted(
         n for n in (set(dir(builtins)) | set(ctx.keys()))
         if not n.startswith('_') and n.startswith(prefix)
-    )[:200]
+    )[:_COMPLETION_LIMIT]
     completions = []
     for name in names:
         try:
             obj = ctx[name] if name in ctx else getattr(builtins, name, None)
             if obj is None:
                 continue
-            obj_type = type(obj).__name__
-            kind = 'Variable'
-            if inspect.ismodule(obj):
-                kind = 'Module'
-            elif callable(obj):
-                kind = 'Class' if inspect.isclass(obj) else 'Function'
-            detail = ''
-            if kind == 'Function' and len(completions) < 40:
-                try:
-                    detail = str(inspect.signature(obj))
-                except Exception:
-                    pass
-            elif kind == 'Variable':
-                detail = obj_type
-            completions.append({'label': name, 'kind': kind, 'detail': detail})
+            completions.append(_describe(name, obj, len(completions) < _SIGNATURE_LIMIT))
         except Exception:
             pass
     return completions
