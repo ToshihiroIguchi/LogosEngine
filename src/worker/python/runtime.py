@@ -11,6 +11,7 @@ import inspect
 import io
 import keyword
 import linecache
+import re as _re
 import sys
 import traceback
 
@@ -554,14 +555,41 @@ def transpile_code(code):
 # Documentation
 # ---------------------------------------------------------------------------
 
+# Sphinx-only cross-reference roles that plain docutils does not know, e.g. :func:`~.dsolve`
+_SPHINX_ROLE_RE = _re.compile(
+    r':(?:py:)?(func|class|meth|obj|mod|attr|exc|data|const|ref|doc|term|any|numref):`([^`\n]+)`'
+)
+_SPHINX_CODE_ROLES = {'func', 'class', 'meth', 'obj', 'mod', 'attr', 'exc', 'data', 'const', 'any'}
+
+
+def _replace_sphinx_role(match):
+    role, text = match.group(1), match.group(2).strip()
+    titled = _re.match(r'^(.*?)\s*<([^<>]+)>$', text)
+    if titled and titled.group(1):
+        label = titled.group(1)
+    else:
+        target = titled.group(2) if titled else text
+        short = target.startswith('~')
+        target = target.lstrip('~').lstrip('.')
+        label = target.rsplit('.', 1)[-1] if short else target
+        if role == 'ref':
+            # Labels like solve_output are not meant to be read
+            label = label.replace('_', ' ')
+    if role in _SPHINX_CODE_ROLES:
+        return '``' + label.replace('`', '') + '``'
+    return label.replace('`', '')
+
+
 def convert_rst_to_html(rst_text):
     if not rst_text:
         return ""
     try:
-        import re
         import docutils.core
+        processed_rst = _SPHINX_ROLE_RE.sub(_replace_sphinx_role, rst_text)
         # Inline $...$ only: leave ``$...$`` literals and $$...$$ (e.g. latex() doctest output) alone
-        processed_rst = re.sub(r'(?<![`$])\$([^\n$`]+)\$(?![`$])', r':math:`\1`', rst_text)
+        processed_rst = _re.sub(r'(?<![`$])\$([^\n$`]+)\$(?![`$])', r':math:`\1`', processed_rst)
+        # SymPy docs are built with Sphinx's default_role = 'math': `x^2` is math, not a title
+        processed_rst = '.. default-role:: math\n\n' + processed_rst
         settings = {
             'output_encoding': 'unicode',
             'initial_header_level': 3,

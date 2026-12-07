@@ -229,6 +229,23 @@ def test_rst_fallback_is_escaped(ns):
     assert '<b>' not in out
 
 
+def test_sphinx_roles_become_plain_names(ns):
+    replace = ns['_SPHINX_ROLE_RE'].sub
+    fn = ns['_replace_sphinx_role']
+    assert replace(fn, 'use :func:`~.dsolve` now') == 'use ``dsolve`` now'
+    assert replace(fn, ':obj:`~sympy.core.basic.Basic.subs`') == '``subs``'
+    assert replace(fn, ':py:meth:`sympy.Expr.subs`') == '``sympy.Expr.subs``'
+    assert replace(fn, 'see :ref:`solve_output`') == 'see solve output'
+    assert replace(fn, ':ref:`the guide <solve_output>`') == 'the guide'
+
+
+def test_rst_single_backticks_are_math(ns):
+    pytest.importorskip('docutils')
+    out = ns['convert_rst_to_html'](r'The `\pi` constant and :func:`~.dsolve`.')
+    assert '<cite>' not in out and '<math' in out
+    assert ':func:' not in out and 'dsolve' in out
+
+
 def test_missing_out_entry_has_helpful_message(ns, ctx):
     err = run(ns, ctx, 'expand(Out[99])')['error']
     assert err['errorName'] == 'KeyError' and 'Run the cell again' in err['message']

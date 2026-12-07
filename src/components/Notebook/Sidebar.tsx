@@ -12,6 +12,23 @@ import { cn } from '../../lib/utils'; // Assuming this utility exists
 import type { Variable } from '../../types';
 import { safeStorage } from '../../utils/safeStorage';
 
+// Docs links must open in a new tab: navigating this tab away would discard the engine state
+function sanitizeDocHtml(html: string): string {
+    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+        const href = node.tagName === 'A' ? node.getAttribute('href') : null;
+        // In-page anchors (footnotes, citations) stay in place
+        if (href && !href.startsWith('#')) {
+            node.setAttribute('target', '_blank');
+            node.setAttribute('rel', 'noopener noreferrer');
+        }
+    });
+    try {
+        return DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+    } finally {
+        DOMPurify.removeHook('afterSanitizeAttributes');
+    }
+}
+
 const MIN_WIDTH = 250;
 const NARROW_QUERY = '(max-width: 767px)';
 
@@ -339,7 +356,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                                                        prose-code:bg-gray-100 dark:prose-code:bg-slate-800 prose-code:px-1 prose-code:rounded prose-code:text-blue-600 dark:prose-code:text-blue-400
                                                        prose-pre:bg-gray-900 dark:prose-pre:bg-black prose-pre:text-blue-100 dark:prose-pre:text-blue-200"
                                         dangerouslySetInnerHTML={{
-                                            __html: DOMPurify.sanitize(activeDocumentation.htmlContent)
+                                            __html: sanitizeDocHtml(activeDocumentation.htmlContent)
                                         }}
                                     />
                                     ) : (
