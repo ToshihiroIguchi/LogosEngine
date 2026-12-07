@@ -214,6 +214,8 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         // number would let a new result overwrite one that cells still refer to
         executionCountRef.current = Math.max(executionCountRef.current, maxExecutionCount(next) + 1);
         pendingRunIdsRef.current = [];
+        // Drop any docs response still in flight for the previous notebook
+        docsTokenRef.current += 1;
         setActiveDocumentation(null);
     }, []);
 
@@ -823,6 +825,13 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         }
     }, [searchDocsWorker]);
 
+    // Any explicit navigation (e.g. "Back to results") must also cancel a pending help response,
+    // or that response would re-open the page the user just left
+    const selectDocumentation = useCallback((doc: Documentation | null) => {
+        docsTokenRef.current += 1;
+        setActiveDocumentation(doc);
+    }, []);
+
     const openDocumentation = useCallback((doc: Documentation) => {
         setActiveDocumentation(doc);
         if (doc.htmlContent) return;
@@ -888,7 +897,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     }), [isReady, isGraphicsReady, initError, graphicsError, focusedCellId]);
 
     const actions = useMemo<NotebookActions>(() => ({
-        setActiveDocumentation, setActiveTab, setIsSidebarOpen, setFocusedCellId,
+        setActiveDocumentation: selectDocumentation, setActiveTab, setIsSidebarOpen, setFocusedCellId,
         retryInit, retryGraphics,
         addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll, isResultLive, interrupt,
         importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
@@ -897,7 +906,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         createNotebook, openNotebook, deleteNotebook, renameNotebook, resolveConflict,
         registerInsertHandler, unregisterInsertHandler, insertTextAtCursor
     }), [
-        retryInit, retryGraphics, addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
+        selectDocumentation, retryInit, retryGraphics, addCell, addCodeCellAndRun, updateCell, toggleCellType, deleteCell, executeCell, executeAll,
         isResultLive, interrupt, importNotebook, insertExample, selectNextCell, setCellEditing, moveCell, duplicateCell,
         clearCellOutput, clearAllOutputs, resetNotebook, getCompletions, deleteVariable, defineVariable,
         searchDocs, openDocumentation, transpileCodes, createNotebook, openNotebook, deleteNotebook,
