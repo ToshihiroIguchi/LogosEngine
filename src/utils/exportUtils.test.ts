@@ -80,4 +80,12 @@ describe('transpileCode: comments and dsolve keywords', () => {
         expect(transpileCode('dsolve(eq, func=f(x), n=6)')).toBe('dsolve(eq, func=f(x), n=6)');
         expect(normalize(transpileCode('solve(n = 5)'))).toBe(normalize('solve(Eq(n, 5))'));
     });
+
+    it('leaves lambda default values alone and still converts later equations', () => {
+        expect(transpileCode('solve(lambda a=1, b=2: a + b, x)')).toBe('solve(lambda a=1, b=2: a + b, x)');
+        expect(normalize(transpileCode('solve(lambda a=1, b=2: a, x = 1)')))
+            .toBe(normalize('solve(lambda a=1, b=2: a, Eq(x, 1))'));
+        // A name that merely starts with "lambda" is not the keyword
+        expect(normalize(transpileCode('solve(lambda_ = 1)'))).toBe(normalize('solve(Eq(lambda_, 1))'));
+    });
 });

@@ -433,11 +433,16 @@ function findMatchingParen(code: string, start: number): number {
     return -1;
 }
 
+/** Matches the keyword `lambda` at the start of the text. */
+const LAMBDA_AT = /^lambda\b/;
+
 function processFunctionArgs(argsStr: string, funcName: string): string {
     // Split by comma, respecting nested parens/brackets/braces and string literals
     const args: string[] = [];
     let lastSplit = 0;
     let depth = 0;
+    // Inside a top-level lambda's parameter list: `lambda a=1, b=2: ...` is one argument
+    let inLambdaParams = false;
 
     for (let k = 0; k < argsStr.length; k++) {
         const skipped = skipStringLiteral(argsStr, k);
@@ -454,7 +459,12 @@ function processFunctionArgs(argsStr: string, funcName: string): string {
         if (char === '(' || char === '[' || char === '{') depth++;
         if (char === ')' || char === ']' || char === '}') depth--;
 
-        if (char === ',' && depth === 0) {
+        if (depth === 0 && LAMBDA_AT.test(argsStr.slice(k, k + 7)) && !/[\w.]/.test(argsStr[k - 1] ?? '')) {
+            inLambdaParams = true;
+        }
+        if (char === ':' && depth === 0 && inLambdaParams) inLambdaParams = false;
+
+        if (char === ',' && depth === 0 && !inLambdaParams) {
             args.push(argsStr.substring(lastSplit, k));
             lastSplit = k + 1;
         }
@@ -465,6 +475,9 @@ function processFunctionArgs(argsStr: string, funcName: string): string {
         // Blanks and comments before the argument stay where they are
         const leading = arg.match(/^(?:\s|#[^\n]*)*/)![0];
         const body = arg.slice(leading.length);
+
+        // `=` in a lambda's parameter list is a default value, not an equation
+        if (LAMBDA_AT.test(body)) return `${leading}${transpileCode(body)}`;
 
         // Look for a top-level '=' in this argument
         let eqIndex = -1;

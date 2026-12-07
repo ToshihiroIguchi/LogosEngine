@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ChevronDown, Code, Table, FileText, Eraser, CornerDownRight } from 'lucide-react';
+import { Copy, Check, ChevronDown, Code, Table, FileText, Eraser, CornerDownRight, AlertCircle } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Output } from '../../types';
@@ -17,44 +17,99 @@ interface CellOutputProps {
     onClear?: () => void;
 }
 
-/** Copies text and reports success for a short while, for the check mark feedback. */
-function useCopy(): [boolean, (text: string) => Promise<boolean>] {
-    const [copied, setCopied] = useState(false);
+/** Writes text to the clipboard; resolves to false when the browser refuses. */
+async function writeClipboard(text: string): Promise<boolean> {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch (err) {
+        console.warn('Clipboard API refused the copy, trying the fallback: ', err);
+    }
+    // Pages served over plain http on a LAN (serve.py --host 0.0.0.0) have no async clipboard
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+        ok = document.execCommand('copy');
+    } catch {
+        ok = false;
+    }
+    area.remove();
+    previousFocus?.focus?.();
+    if (!ok) console.error('Failed to copy text');
+    return ok;
+}
+
+type CopyStatus = 'idle' | 'copied' | 'failed';
+
+/** Copies text and reports the outcome for a short while, for the icon or label feedback. */
+function useCopy(): [CopyStatus, (text: string) => Promise<boolean>] {
+    const [status, setStatus] = useState<CopyStatus>('idle');
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => () => {
         if (timerRef.current) clearTimeout(timerRef.current);
     }, []);
     const copy = async (text: string) => {
-        try {
-            await navigator.clipboard.writeText(text);
-        } catch (err) {
-            console.error('Failed to copy text: ', err);
-            return false;
-        }
-        setCopied(true);
+        const ok = await writeClipboard(text);
+        setStatus(ok ? 'copied' : 'failed');
         if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => setCopied(false), 2000);
-        return true;
+        timerRef.current = setTimeout(() => setStatus('idle'), ok ? 2000 : 4000);
+        return ok;
     };
-    return [copied, copy];
+    return [status, copy];
 }
 
+/** Check mark after a copy, a warning after a failed one, otherwise the given icon. */
+const CopyStatusIcon: React.FC<{ status: CopyStatus; children: React.ReactNode }> = ({ status, children }) => {
+    if (status === 'copied') return <Check size={14} className="text-green-500" />;
+    if (status === 'failed') return <AlertCircle size={14} className="text-red-500" />;
+    return <>{children}</>;
+};
+
 const OutLabel: React.FC<{ executionCount?: number; isLive: boolean }> = ({ executionCount, isLive }) => {
-    const [copied, copy] = useCopy();
+    const [status, copy] = useCopy();
+    const [showHint, setShowHint] = useState(false);
+    const hintRef = useRef<HTMLSpanElement>(null);
     const labelClass = "text-[11px] font-bold font-mono tracking-tighter whitespace-nowrap";
+    const closeHint = React.useCallback(() => setShowHint(false), []);
+    useOutsideClose(hintRef, closeHint);
 
     if (!executionCount) {
         return <span className={cn(labelClass, "text-gray-400 dark:text-slate-400")}>Out:</span>;
     }
     if (!isLive) {
-        // Restored from storage or from before an engine restart: Out[n] does not exist in the engine
+        // Restored from storage or from before an engine restart: Out[n] does not exist in the engine.
+        // The reason is shown on click/tap as well, because touch screens never show a title tooltip.
+        const hint = `Out[${executionCount}] is not available in this session. Run the cell again to use this result.`;
         return (
-            <span
-                className={cn(labelClass, "text-gray-300 dark:text-slate-600 cursor-help")}
-                title={`Out[${executionCount}] is not available in this session. Run the cell again to use this result.`}
-                data-testid="out-label-stale"
-            >
-                {`Out [${executionCount}]:`}
+            <span ref={hintRef} className="relative inline-block">
+                <button
+                    type="button"
+                    onClick={() => setShowHint((v) => !v)}
+                    className={cn(labelClass, "text-gray-300 dark:text-slate-600 cursor-help")}
+                    title={hint}
+                    aria-expanded={showHint}
+                    data-testid="out-label-stale"
+                >
+                    {`Out [${executionCount}]:`}
+                </button>
+                {showHint && (
+                    <span
+                        role="status"
+                        className="absolute left-0 top-full mt-1 z-30 w-56 whitespace-normal text-left rounded-md border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-sans font-normal text-gray-600 dark:text-slate-300 shadow-lg"
+                        data-testid="out-label-stale-hint"
+                    >
+                        {hint}
+                    </span>
+                )}
             </span>
         );
     }
@@ -62,11 +117,18 @@ const OutLabel: React.FC<{ executionCount?: number; isLive: boolean }> = ({ exec
         <button
             type="button"
             onClick={() => void copy(`Out[${executionCount}]`)}
-            className={cn(labelClass, "text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer")}
-            title={`Copy Out[${executionCount}] to use this result in another cell`}
+            className={cn(
+                labelClass,
+                status === 'failed'
+                    ? "text-red-500"
+                    : "text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer"
+            )}
+            title={status === 'failed'
+                ? 'Copying was blocked by the browser. Type the reference instead.'
+                : `Copy Out[${executionCount}] to use this result in another cell`}
             data-testid="out-label"
         >
-            {copied ? 'Copied' : `Out [${executionCount}]:`}
+            {status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed' : `Out [${executionCount}]:`}
         </button>
     );
 };
@@ -84,7 +146,8 @@ export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount,
                 const showUseMenu = canReuse && !!onUseResult;
                 const showMathMenu = canReuse && !!output.mathActions && !!onMathAction;
                 return (
-                <div key={`${output.timestamp}-${idx}`} className="group/output relative flex gap-4 animate-in fade-in slide-in-from-top-1 duration-300">
+                // Focusable so that a tap on a touch screen can reveal the toolbar of a non-result output
+                <div key={`${output.timestamp}-${idx}`} tabIndex={-1} className="group/output relative flex gap-4 outline-none animate-in fade-in slide-in-from-top-1 duration-300">
                     <div className="flex-shrink-0 w-14 pt-1 text-right">
                         {output.isResult && <OutLabel executionCount={executionCount} isLive={isLive} />}
                     </div>
@@ -163,9 +226,13 @@ export const ResultView: React.FC<CellOutputProps> = ({ outputs, executionCount,
                         {/* Unified Toolbar */}
                         {/* Plots have nothing to copy as text, but can still be cleared */}
                         {(output.type !== 'image' || onClear) && (
-                            // Hidden until hover and floating over the output; on touch screens (no hover) it is
-                            // always shown, below the output so that it does not cover the result
-                            <div className="absolute top-0 right-0 opacity-0 group-hover/output:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:self-end transition-opacity z-10">
+                            // Hidden until hover and floating over the output. Touch screens (no hover) put it below
+                            // the output so it does not cover it: always for a result, after a tap for other outputs
+                            <div className={cn(
+                                "absolute top-0 right-0 opacity-0 group-hover/output:opacity-100 focus-within:opacity-100 transition-opacity z-10",
+                                "[@media(hover:none)]:static [@media(hover:none)]:self-end [@media(hover:none)]:opacity-100",
+                                !output.isResult && "[@media(hover:none)]:hidden [@media(hover:none)]:group-focus-within/output:block"
+                            )}>
                                 <div className="flex items-center gap-0.5 p-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border border-gray-200 dark:border-slate-700 rounded-lg shadow-sm">
                                     {showUseMenu && (
                                         <>
@@ -208,7 +275,7 @@ const ClearButton: React.FC<{ onClear: () => void }> = ({ onClear }) => (
 );
 
 /** Closes a dropdown when the user presses outside it. */
-function useOutsideClose(menuRef: React.RefObject<HTMLDivElement | null>, close: () => void) {
+function useOutsideClose(menuRef: React.RefObject<HTMLElement | null>, close: () => void) {
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
             if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -224,7 +291,7 @@ const menuItemClass = "w-full text-left px-3 py-2 text-xs text-gray-700 dark:tex
 
 const UseResultMenu: React.FC<{ executionCount: number; onUse: () => void }> = ({ executionCount, onUse }) => {
     const [isOpen, setIsOpen] = useState(false);
-    const [copied, copy] = useCopy();
+    const [status, copy] = useCopy();
     const menuRef = useRef<HTMLDivElement>(null);
     const close = React.useCallback(() => setIsOpen(false), []);
     useOutsideClose(menuRef, close);
@@ -238,12 +305,12 @@ const UseResultMenu: React.FC<{ executionCount: number; onUse: () => void }> = (
                 title={`Use this result (${ref}) in another calculation`}
                 data-testid="use-result-menu"
             >
-                {copied ? <Check size={14} className="text-green-500" /> : <CornerDownRight size={14} />}
+                <CopyStatusIcon status={status}><CornerDownRight size={14} /></CopyStatusIcon>
                 <ChevronDown size={10} className={`transition-transform ${isOpen ? 'rotate-180' : ''}`} />
             </button>
 
             {isOpen && (
-                <div className="absolute top-full right-0 mt-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg shadow-xl z-50 py-1 min-w-[180px] animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute top-full right-0 mt-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg shadow-xl z-50 py-1 min-w-[200px] animate-in fade-in zoom-in-95 duration-150">
                     <div className="px-3 py-1 text-[10px] font-bold text-gray-400 uppercase tracking-wider border-b border-gray-50 dark:border-slate-800 mb-1">
                         Use as <span className="font-mono normal-case">{ref}</span>
                     </div>
@@ -260,12 +327,16 @@ const UseResultMenu: React.FC<{ executionCount: number; onUse: () => void }> = (
                     </button>
                     <button
                         onClick={async () => {
+                            // On failure the menu stays open with the message, next to "Use in new cell"
                             if (await copy(ref)) setIsOpen(false);
                         }}
-                        className={menuItemClass}
+                        className={cn(menuItemClass, status === 'failed' && "text-red-600 dark:text-red-400")}
+                        data-testid="use-result-copy"
                     >
-                        <Copy size={12} className="text-blue-400" />
-                        Copy reference
+                        {status === 'failed'
+                            ? <AlertCircle size={12} className="text-red-500" />
+                            : <Copy size={12} className="text-blue-400" />}
+                        {status === 'failed' ? 'Copy blocked by the browser' : 'Copy reference'}
                     </button>
                 </div>
             )}
@@ -275,13 +346,15 @@ const UseResultMenu: React.FC<{ executionCount: number; onUse: () => void }> = (
 
 const CopyMenu: React.FC<{ output: Output }> = ({ output }) => {
     const [isOpen, setIsOpen] = useState(false);
-    const [copied, copy] = useCopy();
+    const [status, copy] = useCopy();
     const menuRef = useRef<HTMLDivElement>(null);
     const close = React.useCallback(() => setIsOpen(false), []);
     useOutsideClose(menuRef, close);
 
+    // The button's icon reports the outcome, so the menu closes either way
     const handleCopy = async (text: string) => {
-        if (await copy(text)) setIsOpen(false);
+        await copy(text);
+        setIsOpen(false);
     };
 
     return (
@@ -295,9 +368,9 @@ const CopyMenu: React.FC<{ output: Output }> = ({ output }) => {
             <button
                 onClick={() => setIsOpen(!isOpen)}
                 className="p-1 px-1.5 text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded transition-colors flex items-center gap-1"
-                title="Copy options"
+                title={status === 'failed' ? 'Copying was blocked by the browser' : 'Copy options'}
             >
-                {copied ? <Check size={14} className="text-green-500" /> : <Copy size={14} />}
+                <CopyStatusIcon status={status}><Copy size={14} /></CopyStatusIcon>
                 <ChevronDown size={10} className={`transition-transform ${isOpen ? 'rotate-180' : ''}`} />
             </button>
 

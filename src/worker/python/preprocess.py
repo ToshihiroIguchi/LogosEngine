@@ -142,13 +142,18 @@ def preprocess_equation_syntax(code, mode='runtime'):
             if stack:
                 stack.pop()
         elif et == tokenize.COMMA:
-            if stack:
+            # A comma inside a lambda's parameter list does not end the lambda: `lambda a=1, b=2: ...`
+            if stack and stack[-1]['lambda'] != 'params':
                 stack[-1]['arg_start'] = None
                 stack[-1]['lambda'] = False
         elif tok.type == tokenize.NAME and tok.string == 'lambda':
             # `=` in a lambda's parameter list is a default value, not an equation
             if stack:
-                stack[-1]['lambda'] = True
+                stack[-1]['lambda'] = 'params'
+        elif et == tokenize.COLON:
+            # The parameter list ends at the lambda's colon; a later comma ends the lambda itself
+            if stack and stack[-1]['lambda'] == 'params':
+                stack[-1]['lambda'] = 'body'
         elif et == tokenize.CIRCUMFLEX:
             edits.append((pos(tok.start), pos(tok.end), '**'))
         elif et == tokenize.CIRCUMFLEXEQUAL:
