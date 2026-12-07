@@ -170,11 +170,14 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Results that exist in the engine's Out[n] right now (not those restored from storage)
     const liveResultsRef = useRef<Set<string>>(new Set());
+    // Every execution number this engine has handed out ("notebookId:n"), whatever the outcome
+    const usedCountsRef = useRef<Set<string>>(new Set());
 
     const handleEngineReset = useCallback(() => {
         // A restarted engine has empty namespaces and any running Run All must stop
         setVariables([]);
         liveResultsRef.current.clear();
+        usedCountsRef.current.clear();
         runGenerationRef.current += 1;
     }, []);
 
@@ -685,8 +688,19 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         const notebookId = currentNotebookIdRef.current;
         updateCellsTransient((prev) => prev.map((c) => (c.id === id ? { ...c, isExecuting: true } : c)));
 
-        const executionCount = executionCountRef.current;
-        executionCountRef.current += 1;
+        // A cell restored from storage (e.g. after a reload) runs again under its saved number, so
+        // cells that refer to it as Out[n] keep working. The number must not have been used in this
+        // engine yet, or its Out[n] could replace a result that other cells still refer to.
+        const countKey = (n: number) => `${notebookId || 'default'}:${n}`;
+        let executionCount: number;
+        if (typeof cell.executionCount === 'number' && cell.executionCount > 0
+            && !usedCountsRef.current.has(countKey(cell.executionCount))) {
+            executionCount = cell.executionCount;
+        } else {
+            executionCount = executionCountRef.current;
+            executionCountRef.current += 1;
+        }
+        usedCountsRef.current.add(countKey(executionCount));
         const startTime = performance.now();
 
         try {

@@ -38,8 +38,8 @@ roots = solve(x**2 - 5*x + 6, x)
 # In a later cell you can also use:
 #   Out[n] or _n  the result labelled "Out [n]:" (click the label to copy it)
 #   _             the most recent result
-# n changes each time a cell runs, and after a page reload the
-# cells must be run again before any result can be used.
+# Running a cell again gives it a new n. After a page reload, run
+# the cells again (Run All); restored cells keep their numbers.
 sum(roots)`
             }
         ]

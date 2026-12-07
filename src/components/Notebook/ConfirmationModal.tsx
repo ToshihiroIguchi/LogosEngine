@@ -25,23 +25,33 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     const [isWorking, setIsWorking] = useState(false);
     const [error, setError] = useState<string | null>(null);
     useModal(isOpen, onClose, dialogRef);
+    const openTokenRef = useRef(0);
+    // A confirm still running from an earlier opening (closed with Escape meanwhile)
+    const inFlightRef = useRef(false);
     // The component stays mounted while closed: start every opening without the last error
     useEffect(() => {
         if (!isOpen) return;
+        openTokenRef.current += 1;
         setError(null);
-        setIsWorking(false);
+        // Stay disabled while an earlier confirm runs, so the action cannot start twice
+        setIsWorking(inFlightRef.current);
     }, [isOpen]);
     if (!isOpen) return null;
 
     const handleConfirm = async () => {
+        if (inFlightRef.current) return;
+        const token = openTokenRef.current;
+        inFlightRef.current = true;
         setIsWorking(true);
         setError(null);
         try {
             await onConfirm();
-            onClose();
+            // Close only the opening that asked; a reopened dialog stays open
+            if (token === openTokenRef.current) onClose();
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            if (token === openTokenRef.current) setError(err instanceof Error ? err.message : String(err));
         } finally {
+            inFlightRef.current = false;
             setIsWorking(false);
         }
     };
