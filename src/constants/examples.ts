@@ -27,6 +27,24 @@ export type ExampleCategory = {
 
 export const EXAMPLES: ExampleCategory[] = [
     {
+        category: "Notebook Basics",
+        items: [
+            {
+                title: "Reuse Results",
+                code: `# Assign a result to a variable to use it in later cells.
+# The name stays the same however often the cells are run again.
+roots = solve(x**2 - 5*x + 6, x)
+
+# In a later cell you can also use:
+#   Out[n] or _n  the result labelled "Out [n]:" (click the label to copy it)
+#   _             the most recent result
+# Running a cell again gives it a new n. After a page reload, run
+# the cells again (Run All); restored cells keep their numbers.
+sum(roots)`
+            }
+        ]
+    },
+    {
         category: "Algebra",
         items: [
             {

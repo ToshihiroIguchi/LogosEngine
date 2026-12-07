@@ -232,3 +232,42 @@ def test_rst_fallback_is_escaped(ns):
 def test_missing_out_entry_has_helpful_message(ns, ctx):
     err = run(ns, ctx, 'expand(Out[99])')['error']
     assert err['errorName'] == 'KeyError' and 'Run the cell again' in err['message']
+
+
+def test_variables_named_like_builtins_are_listed(ns, ctx):
+    run(ns, ctx, 'sum = x + y\nmax = 3\nid = 7')
+    names = {v['name'] for v in ns['_get_variables'](ctx)}
+    assert {'sum', 'max', 'id'} <= names
+
+
+def test_extended_context_keeps_geometry_point(ns, ctx, monkeypatch):
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        # Only the sympy part of the load matters here
+        import sys
+        import types
+        fake = types.ModuleType('matplotlib')
+        fake.use = lambda *_: None
+        fake.pyplot = types.ModuleType('matplotlib.pyplot')
+        monkeypatch.setitem(sys.modules, 'matplotlib', fake)
+        monkeypatch.setitem(sys.modules, 'matplotlib.pyplot', fake.pyplot)
+    ns['load_extended_context'](ctx)
+    res = run(ns, ctx, 'Point(1, 2)')
+    assert res['error'] is None
+    assert res['result']['text'] == 'Point2D(1, 2)'
+
+
+def test_interrupt_while_rendering_returns_interrupted(ns, ctx):
+    run(ns, ctx, 'class Slow:\n    def __str__(self):\n        raise KeyboardInterrupt\n    __repr__ = __str__\n', 1)
+    res = run(ns, ctx, 'print("side effect")\nSlow()', 2)
+    assert res['error']['errorName'] == 'KeyboardInterrupt'
+    assert stdout_of(res).strip() == 'side effect'
+
+
+def test_syntax_error_on_rewritten_line_shows_typed_source(ns, ctx):
+    res = run(ns, ctx, 'solve(x = 1 +)')
+    err = res['error']
+    assert err['errorName'] == 'SyntaxError'
+    assert 'solve(x = 1 +)' in err['traceback']
+    assert ')-(' not in err['traceback']

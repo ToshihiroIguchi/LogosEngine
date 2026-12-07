@@ -12,6 +12,10 @@ const cases: Array<[string, string]> = [
     ['solve(x=1, y=2)', 'solve(Eq(x, 1), Eq(y, 2))'],
     ['plot(x**2)', 'plot(x**2)'],
     ['func(x=1)', 'func(x=1)'],
+    // Keywords of one function are plain names in the others
+    ['nsolve(x**2 - 2, x, 1, verbose=False, norm=None)', 'nsolve(x**2 - 2, x, 1, verbose=False, norm=None)'],
+    ['solve(norm=5)', 'solve(Eq(norm, 5))'],
+    ['dsolve(eq, f(x), prep=False)', 'dsolve(eq, f(x), prep=False)'],
     // Caret exponentiation
     ['2^3', '2**3'],
     ['2.5^2', '2.5**2'],

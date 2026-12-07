@@ -112,14 +112,20 @@ export const DefineVariableModal: React.FC<DefineVariableModalProps> = ({
     const [isApplying, setIsApplying] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const openTokenRef = useRef(0);
 
     // Synchronize initialVariable when modal opens
     useEffect(() => {
         if (!isOpen) return;
+        // A request from an earlier opening must not close (or disable) this one
+        openTokenRef.current += 1;
 
-        // Reset error state
+        // Reset transient state
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setError(null);
+        setIsApplying(false);
+        setCopied(false);
+        setShowAdvanced(false);
         if (initialVariable) {
             setVarName(initialVariable.name);
             const initAssumptions = initialVariable.assumptions || {};
@@ -160,7 +166,8 @@ export const DefineVariableModal: React.FC<DefineVariableModalProps> = ({
 
         const kwargsStr = kwargsList.length > 0 ? `, ${kwargsList.join(', ')}` : '';
         if (names.length <= 1) {
-            return `${cleanName} = symbols('${joinedNames}'${kwargsStr})`;
+            // names[0], not the raw input: "x," would otherwise become the tuple target "x, ="
+            return `${names[0] ?? 'x'} = symbols('${joinedNames}'${kwargsStr})`;
         } else {
             return `${tupleLhs} = symbols('${joinedNames}'${kwargsStr})`;
         }
@@ -194,36 +201,49 @@ export const DefineVariableModal: React.FC<DefineVariableModalProps> = ({
         return parts.join(' , ');
     }, [varName, assumptions]);
 
-    // Action: Apply immediately to WASM Pyodide context
-    const handleApplyToSession = async () => {
+    /**
+     * Checks the entered names; shows the problem and returns false when they are not usable.
+     * With `allowDefault`, an empty field means the 'x' the generated code shows.
+     */
+    const validateNames = (allowDefault = false): boolean => {
         const cleanName = varName.trim();
         if (!cleanName) {
+            if (allowDefault) return true;
             setError('Please enter a variable name');
-            return;
+            return false;
         }
 
-        // Validate identifier names
         const names = cleanName.replace(/,/g, ' ').split(/\s+/).filter(Boolean);
         // Same rule as Python's str.isidentifier(): letters (any script), digits and underscore, not starting with a digit
         const validIdentifierRegex = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]*$/u;
         for (const n of names) {
             if (!validIdentifierRegex.test(n)) {
                 setError(`'${n}' is not a valid variable name (letters, digits and underscore only; it must not start with a digit)`);
-                return;
+                return false;
             }
             if (PYTHON_KEYWORDS.has(n)) {
                 setError(`'${n}' is a reserved Python keyword`);
-                return;
+                return false;
             }
         }
+        return true;
+    };
 
+    // Action: Apply immediately to WASM Pyodide context
+    const handleApplyToSession = async () => {
+        if (!validateNames()) return;
+
+        const token = openTokenRef.current;
         setIsApplying(true);
         setError(null);
         try {
-            await defineVariable(cleanName, assumptions);
+            await defineVariable(varName.trim(), assumptions);
+            // The dialog may have been closed and reopened for another variable meanwhile
+            if (token !== openTokenRef.current) return;
             setIsApplying(false);
             onClose();
         } catch (err: unknown) {
+            if (token !== openTokenRef.current) return;
             setIsApplying(false);
             setError(err instanceof Error ? err.message : 'Failed to define variable');
         }
@@ -231,11 +251,13 @@ export const DefineVariableModal: React.FC<DefineVariableModalProps> = ({
 
     // Action: Insert Python code into active cell
     const handleInsertCode = () => {
+        if (!validateNames(true)) return;
         insertTextAtCursor(`${generatedCode}\n`);
         onClose();
     };
 
     const handleCopy = async () => {
+        if (!validateNames(true)) return;
         try {
             await navigator.clipboard.writeText(generatedCode);
             setCopied(true);

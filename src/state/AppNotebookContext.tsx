@@ -55,7 +55,8 @@ export interface NotebookActions {
     setFocusedCellId: (id: string | null) => void;
     retryInit: () => void;
     retryGraphics: () => void;
-    addCell: (type: 'code' | 'markdown', index?: number) => string;
+    /** Inserts a cell after `index` (at the end when omitted), optionally with initial content. */
+    addCell: (type: 'code' | 'markdown', index?: number, content?: string) => string;
     /** Inserts a code cell after `index` and runs it right away. */
     addCodeCellAndRun: (index: number, content: string) => string;
     updateCell: (id: string, content: string) => void;
@@ -169,11 +170,14 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // Results that exist in the engine's Out[n] right now (not those restored from storage)
     const liveResultsRef = useRef<Set<string>>(new Set());
+    // Every execution number this engine has handed out ("notebookId:n"), whatever the outcome
+    const usedCountsRef = useRef<Set<string>>(new Set());
 
     const handleEngineReset = useCallback(() => {
         // A restarted engine has empty namespaces and any running Run All must stop
         setVariables([]);
         liveResultsRef.current.clear();
+        usedCountsRef.current.clear();
         runGenerationRef.current += 1;
     }, []);
 
@@ -206,7 +210,9 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         setSaveError(null);
         setHasConflict(false);
         hasConflictRef.current = false;
-        executionCountRef.current = maxExecutionCount(next) + 1;
+        // Never lower the counter: the engine keeps Out[n] across notebook switches, so reusing a
+        // number would let a new result overwrite one that cells still refer to
+        executionCountRef.current = Math.max(executionCountRef.current, maxExecutionCount(next) + 1);
         pendingRunIdsRef.current = [];
         setActiveDocumentation(null);
     }, []);
@@ -230,14 +236,18 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // --- Persistence ----------------------------------------------------------
 
-    const persistCurrent = useCallback(async () => {
+    /** Saves the open notebook. Resolves to false when there were edits that could not be saved. */
+    const persistCurrent = useCallback(async (): Promise<boolean> => {
         const id = currentNotebookIdRef.current;
-        if (!id || deletedIdsRef.current.has(id) || hasConflictRef.current) return;
+        if (!id || deletedIdsRef.current.has(id)) return true;
         const revision = revisionRef.current;
-        if (revision === savedRevisionRef.current) return;
+        if (revision === savedRevisionRef.current) return true;
+        // Edits that conflict with another tab's save are kept until the user resolves it
+        if (hasConflictRef.current) return false;
 
         const meta = fileListRef.current.find((m) => m.id === id);
-        if (!meta) return;
+        // Unsaved edits with nowhere to save them must not count as saved
+        if (!meta) return false;
         const updatedMeta = { ...meta, updatedAt: Date.now() };
         try {
             await storage.saveNotebook(updatedMeta, { id, cells: toStoredCells(cellsRef.current) });
@@ -245,9 +255,9 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             console.error('Failed to save notebook:', err);
             setSaveStatus('error');
             setSaveError(err instanceof Error ? err.message : String(err));
-            return;
+            return false;
         }
-        if (deletedIdsRef.current.has(id)) return;
+        if (deletedIdsRef.current.has(id)) return true;
 
         savedRevisionRef.current = Math.max(savedRevisionRef.current, revision);
         setFileList((prev) => (prev.some((m) => m.id === id)
@@ -259,9 +269,17 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             setSaveError(null);
         }
         broadcast({ type: 'saved', id });
+        return true;
     }, [broadcast]);
 
-    const flushSave = useCallback(() => persistCurrent(), [persistCurrent]);
+    /**
+     * Saves the open notebook before leaving it. Resolves to false when unsaved edits remain and
+     * the user chose to stay, so the caller must not replace the notebook.
+     */
+    const flushSave = useCallback(async (): Promise<boolean> => {
+        if (await persistCurrent()) return true;
+        return window.confirm('The current notebook has changes that could not be saved. Discard them and continue?');
+    }, [persistCurrent]);
 
     // Auto-save
     useEffect(() => {
@@ -297,7 +315,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, []);
 
     const createNotebook = useCallback(async (title: string = 'Untitled Note') => {
-        await flushSave();
+        if (!(await flushSave())) return;
         const id = randomUUID();
         const now = Date.now();
         const meta: NotebookMeta = { id, title, createdAt: now, updatedAt: now };
@@ -350,7 +368,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (id === currentNotebookIdRef.current) return;
         const token = ++openTokenRef.current;
         try {
-            await flushSave();
+            if (!(await flushSave())) return;
             if (token !== openTokenRef.current || deletedIdsRef.current.has(id)) return;
             const { cells: loaded, repaired } = await readNotebookCells(id);
             // A newer open request (or a delete) won while this one was reading
@@ -428,7 +446,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const importNotebook = useCallback(async (data: unknown, fileName?: string) => {
         try {
             const { title, cells: importedCells } = normalizeImportedNotebook(data, fileName);
-            await flushSave();
+            if (!(await flushSave())) return;
 
             const id = randomUUID();
             const now = Date.now();
@@ -464,6 +482,10 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (!id) return;
         const { cells: loaded } = await readNotebookCells(id);
         if (currentNotebookIdRef.current !== id) return;
+        // Results saved by another tab are not in this tab's engine, whatever their Out[n] number
+        for (const key of [...liveResultsRef.current]) {
+            if (key.startsWith(`${id}:`)) liveResultsRef.current.delete(key);
+        }
         replaceCells(loaded);
     }, [readNotebookCells, replaceCells]);
 
@@ -557,8 +579,8 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         isEditing: type === 'markdown'
     }), []);
 
-    const addCell = useCallback((type: 'code' | 'markdown', index?: number) => {
-        const newCell = createCell(type);
+    const addCell = useCallback((type: 'code' | 'markdown', index?: number, content?: string) => {
+        const newCell = createCell(type, content);
         updateCells((prev) => {
             if (index === undefined) return [...prev, newCell];
             const next = [...prev];
@@ -666,8 +688,19 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         const notebookId = currentNotebookIdRef.current;
         updateCellsTransient((prev) => prev.map((c) => (c.id === id ? { ...c, isExecuting: true } : c)));
 
-        const executionCount = executionCountRef.current;
-        executionCountRef.current += 1;
+        // A cell restored from storage (e.g. after a reload) runs again under its saved number, so
+        // cells that refer to it as Out[n] keep working. The number must not have been used in this
+        // engine yet, or its Out[n] could replace a result that other cells still refer to.
+        const countKey = (n: number) => `${notebookId || 'default'}:${n}`;
+        let executionCount: number;
+        if (typeof cell.executionCount === 'number' && cell.executionCount > 0
+            && !usedCountsRef.current.has(countKey(cell.executionCount))) {
+            executionCount = cell.executionCount;
+        } else {
+            executionCount = executionCountRef.current;
+            executionCountRef.current += 1;
+        }
+        usedCountsRef.current.add(countKey(executionCount));
         const startTime = performance.now();
 
         try {

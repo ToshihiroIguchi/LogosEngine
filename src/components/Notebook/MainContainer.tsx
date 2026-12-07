@@ -121,6 +121,8 @@ export const MainContainer: React.FC = () => {
                                     value={editTitleValue}
                                     onChange={(e) => setEditTitleValue(e.target.value)}
                                     onKeyDown={(e) => {
+                                        // Enter / Escape while an IME composes text only commit or cancel the conversion
+                                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                         // Blur triggers the single save via onBlur (avoids saving twice on Enter)
                                         if (e.key === 'Enter') e.currentTarget.blur();
                                         if (e.key === 'Escape') {

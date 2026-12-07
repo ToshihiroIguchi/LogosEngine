@@ -42,15 +42,15 @@ def test_strings_and_comments_untouched(pp):
 
 
 def test_simple_equation(pp):
-    assert pp('solve(x = 1)') == 'solve(x -( 1))'
+    assert pp('solve(x = 1)') == 'solve((x )-( 1))'
 
 
 def test_equation_with_complex_lhs(pp):
-    assert pp('solve(x**2 + 1 = 5, x)') == 'solve(x**2 + 1 -( 5), x)'
+    assert pp('solve(x**2 + 1 = 5, x)') == 'solve((x**2 + 1 )-( 5), x)'
 
 
 def test_equation_system_in_list(pp):
-    assert pp('solve([x + y = 1, x - y = 2], [x, y])') == 'solve([x + y -( 1), x - y -( 2)], [x, y])'
+    assert pp('solve([x + y = 1, x - y = 2], [x, y])') == 'solve([(x + y )-( 1), (x - y )-( 2)], [x, y])'
 
 
 def test_eq_mode(ns):
@@ -67,6 +67,7 @@ def test_eq_mode_list(ns):
     'dsolve(f(x).diff(x) - f(x), f(x), ics={f(0): 1})',
     'dsolve(eq, func=f(x))',
     'nsolve(x**2 - 2, x, 1, prec=30, tol=1e-10)',
+    'nsolve(x**2 - 2, x, 1, verbose=False, norm=None)',
     'solve(x, rational=False, dict=True)',
     'dsolve(eq, f(x), hint="separable", n=6)',
 ])
@@ -75,7 +76,7 @@ def test_reserved_keywords_untouched(pp, code):
 
 
 def test_n_is_equation_outside_dsolve(pp):
-    assert pp('solve(n = 5)') == 'solve(n -( 5))'
+    assert pp('solve(n = 5)') == 'solve((n )-( 5))'
 
 
 def test_method_call_untouched(pp):
@@ -84,7 +85,7 @@ def test_method_call_untouched(pp):
 
 
 def test_sympy_qualified_is_converted(pp):
-    assert pp('sympy.solve(x = 1)') == 'sympy.solve(x -( 1))'
+    assert pp('sympy.solve(x = 1)') == 'sympy.solve((x )-( 1))'
 
 
 def test_inner_call_kwarg_untouched(pp):
@@ -101,7 +102,7 @@ def test_multiline_call(pp):
     code = 'solve(\n    x + y = 3,\n    x - y = 1,  # why\n)\n'
     out = pp(code)
     assert out.count('\n') == code.count('\n')
-    assert 'x + y -( 3)' in out and 'x - y -( 1)' in out
+    assert '(x + y )-( 3)' in out and '(x - y )-( 1)' in out
 
 
 def test_syntax_error_returns_original(pp):
@@ -112,3 +113,22 @@ def test_syntax_error_returns_original(pp):
 def test_unicode_columns(pp):
     out = pp('s = "日本語"; y = 2^3')
     assert out == 's = "日本語"; y = 2**3'
+
+
+def test_lhs_is_parenthesized(ns, pp):
+    # Must agree with the exported Eq(x | y, 1): the whole left side minus the right side
+    assert pp('solve(x | y = 1)') == 'solve((x | y )-( 1))'
+
+
+def test_lambda_default_untouched(pp):
+    code = 'solve(lambda a=1: a, x)'
+    assert pp(code) == code
+
+@pytest.mark.parametrize('name', ['norm', 'verbose', 'prep'])
+def test_function_only_kwargs_are_equations_in_solve(pp, name):
+    assert pp(f'solve({name} = 5)') == f'solve(({name} )-( 5))'
+
+
+def test_prep_is_keyword_in_dsolve(pp):
+    code = 'dsolve(eq, f(x), prep=False)'
+    assert pp(code) == code

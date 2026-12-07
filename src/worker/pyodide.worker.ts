@@ -123,9 +123,8 @@ async function initPyodide() {
         });
         logTime('load_pyodide', performance.now() - t1);
 
-        if (interruptView) {
-            pyodide.setInterruptBuffer(interruptView);
-        }
+        // The interrupt buffer is attached only while a cell runs (see runInterruptible), so a
+        // late Stop signal cannot raise KeyboardInterrupt inside any other Python call.
 
         const t2 = performance.now();
         await pyodide.loadPackage(['sympy']);
@@ -185,6 +184,48 @@ function loadExtensions(): Promise<void> {
 
 function isCancelled(epoch: number | undefined): boolean {
     return !!cancelView && Atomics.load(cancelView, 0) > (epoch ?? 0);
+}
+
+const CANCEL_POLL_MS = 50;
+
+/** Waits for the extensions; resolves to false instead if the request is cancelled meanwhile. */
+function waitForExtensions(promise: Promise<void>, epoch: number | undefined): Promise<boolean> {
+    if (!cancelView) return promise.then(() => true);
+    return new Promise((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const poll = () => {
+            if (isCancelled(epoch)) {
+                resolve(false);
+                return;
+            }
+            timer = setTimeout(poll, CANCEL_POLL_MS);
+        };
+        promise.then(() => {
+            clearTimeout(timer);
+            resolve(true);
+        });
+        poll();
+    });
+}
+
+/** Slot of the cancel buffer that holds the epoch of the running cell (-1 when none runs). */
+const RUNNING_EPOCH_SLOT = 1;
+
+/**
+ * Runs a Python call with the interrupt buffer attached, so Stop can raise KeyboardInterrupt in it.
+ * The running cell's epoch is published so the page re-raises a Stop only for a cancelled cell.
+ */
+function runInterruptible<T>(epoch: number | undefined, fn: () => T): T {
+    if (!interruptView) return fn();
+    if (cancelView) Atomics.store(cancelView, RUNNING_EPOCH_SLOT, epoch ?? 0);
+    pyodide.setInterruptBuffer(interruptView);
+    try {
+        return fn();
+    } finally {
+        pyodide.setInterruptBuffer(undefined as unknown as Uint8Array);
+        if (cancelView) Atomics.store(cancelView, RUNNING_EPOCH_SLOT, -1);
+        Atomics.store(interruptView, 0, 0);
+    }
 }
 
 function errorOutput(value: string, extra: Partial<Output> = {}): Output {
@@ -258,8 +299,8 @@ async function handleExecute(req: WorkerRequest) {
         const wantsGraphics = needsGraphics(code);
         if (wantsGraphics || callPy<boolean>('has_unresolved_names', code, ctx)) {
             console.log('Worker: Waiting for extensions to load before execution...');
-            await extensionsPromise;
-            if (isCancelled(req.epoch)) {
+            const loaded = await waitForExtensions(extensionsPromise, req.epoch);
+            if (!loaded || isCancelled(req.epoch)) {
                 interruptedResponse(id);
                 return;
             }
@@ -284,9 +325,8 @@ async function handleExecute(req: WorkerRequest) {
             return;
         }
     }
-    const result = callPy<any>('execute_cell', code, ctx, executionCount);
+    const result = runInterruptible(req.epoch, () => callPy<any>('execute_cell', code, ctx, executionCount));
     const interrupted = result.error?.errorName === 'KeyboardInterrupt';
-    if (interruptView) interruptView[0] = 0;
 
     let variables: any[] = [];
     try {
@@ -319,8 +359,9 @@ async function handleRequest(req: WorkerRequest) {
         }
 
         case 'GET_HELP': {
-            // docutils arrives with the extensions; wait so the first lookup is fully formatted
-            if (!extensionsReady && extensionsPromise) await extensionsPromise;
+            // docutils arrives with the extensions; wait so the first lookup is fully formatted.
+            // A Stop ends the wait (the help is then plain) so cells queued behind it can answer.
+            if (!extensionsReady && extensionsPromise) await waitForExtensions(extensionsPromise, req.epoch);
             const help = callPy<any>('_get_help', code, getContext(notebookId));
             post({ id, status: 'SUCCESS', results: [], help });
             return;
@@ -379,7 +420,8 @@ async function handleRequest(req: WorkerRequest) {
         case 'RETRY_EXTENSIONS': {
             if (!extensionsReady) {
                 extensionsPromise = loadExtensions();
-                await extensionsPromise;
+                // Loading goes on in the background after a Stop; cells wait for it themselves
+                await waitForExtensions(extensionsPromise, req.epoch);
             }
             post({ id, status: 'SUCCESS', results: [] });
             return;

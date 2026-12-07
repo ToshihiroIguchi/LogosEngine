@@ -19,7 +19,8 @@ export const KatexRenderer: React.FC<KatexRendererProps> = React.memo(({ tex, op
             });
         } catch (error) {
             console.error('KaTeX rendering error:', error);
-            return tex;
+            // The result goes into innerHTML: show the source as text, never as markup
+            return tex.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
         }
     }, [tex, options]);
 

@@ -24,7 +24,8 @@ export function useModal(isOpen: boolean, onClose: () => void, containerRef: Ref
         }
 
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
+            // Escape during IME composition only cancels the conversion
+            if (event.key === 'Escape' && !event.isComposing) {
                 event.stopPropagation();
                 onCloseRef.current();
                 return;

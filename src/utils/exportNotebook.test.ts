@@ -25,6 +25,15 @@ describe('convertToJupyterNotebook', () => {
         expect(nb.cells[1].id).toMatch(/^[a-zA-Z0-9-_]{1,64}$/);
     });
 
+    it('keeps cell ids unique after sanitizing and never reuses the setup cell id', () => {
+        const nb = convertToJupyterNotebook({
+            cells: [cell({ id: 'a.b' }), cell({ id: 'a-b' }), cell({ id: 'logos-setup-cell' })],
+        });
+        const ids = nb.cells.map((c) => c.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(ids.filter((id) => id === 'logos-setup-cell')).toHaveLength(1);
+    });
+
     it('wraps text/latex output in $$ delimiters', () => {
         const nb = convertToJupyterNotebook({
             cells: [cell({
@@ -54,6 +63,13 @@ describe('convertToJupyterNotebook output details', () => {
             cells: [cell({ outputs: [{ type: 'error', value: 'bad', errorName: 'ValueError', traceback: 'a\nb\n', timestamp: 0 }] })],
         });
         expect(outputsOf(nb)[0].traceback).toEqual(['a', 'b']);
+    });
+
+    it('does not invent a traceback for an error that has none', () => {
+        const nb = convertToJupyterNotebook({
+            cells: [cell({ outputs: [{ type: 'error', value: 'boom', timestamp: 0 }] })],
+        });
+        expect(outputsOf(nb)[0].traceback).toEqual([]);
     });
 
     it('exports display() values as display_data and results as execute_result', () => {
