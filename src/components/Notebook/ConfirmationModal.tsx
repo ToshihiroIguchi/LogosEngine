@@ -16,7 +16,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     isOpen,
     onClose,
     onConfirm,
-    title = "Factory Reset",
+    title = "Delete All Notebooks",
     message = "This will delete ALL notebooks and reset the application to its factory state. This action cannot be undone.",
     confirmLabel = "Delete Everything"
 }) => {

@@ -88,14 +88,14 @@ export const NotebookExplorer: React.FC = () => {
                             <div className="flex items-center gap-0.5">
                                 <button
                                     onClick={(e) => handleExport(e, file.id, file.title)}
-                                    className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-blue-50 dark:hover:bg-blue-900/30 text-gray-400 dark:text-gray-500 hover:text-blue-500 dark:hover:text-blue-400 rounded-lg transition-all"
+                                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 hover:bg-blue-50 dark:hover:bg-blue-900/30 text-gray-400 dark:text-gray-500 hover:text-blue-500 dark:hover:text-blue-400 rounded-lg transition-all"
                                     title="Backup (JSON)"
                                 >
                                     <FileText size={14} />
                                 </button>
                                 <button
                                     onClick={(e) => handleExportIpynb(e, file.id, file.title)}
-                                    className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-orange-50 dark:hover:bg-orange-900/30 text-gray-400 dark:text-gray-500 hover:text-orange-500 dark:hover:text-orange-400 rounded-lg transition-all"
+                                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 hover:bg-orange-50 dark:hover:bg-orange-900/30 text-gray-400 dark:text-gray-500 hover:text-orange-500 dark:hover:text-orange-400 rounded-lg transition-all"
                                     title="Export .ipynb"
                                 >
                                     <Download size={14} />
@@ -107,7 +107,7 @@ export const NotebookExplorer: React.FC = () => {
                                             deleteNotebook(file.id);
                                         }
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400 rounded-lg transition-all"
+                                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400 rounded-lg transition-all"
                                     title="Delete Notebook"
                                 >
                                     <Trash2 size={12} />

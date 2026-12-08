@@ -270,7 +270,7 @@ export const MainContainer: React.FC = () => {
                                         <div className="h-px bg-gray-100 dark:bg-slate-700 my-2" />
 
                                         <button onClick={() => { handleReset(); setShowMenu(false); }} className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors">
-                                            <RefreshCw size={14} />Reset Notebook
+                                            <RefreshCw size={14} />Delete All Notebooks
                                         </button>
                                     </div>
                                 </>

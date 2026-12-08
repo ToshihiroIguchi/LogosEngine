@@ -168,7 +168,108 @@ async function variableInspector(page) {
     check('a rejected definition shows a short message', dialog.includes('contradict') && !dialog.includes('Traceback'), dialog.slice(-200));
 }
 
-const SCENARIOS = [engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput, variableInspector];
+const storedRows = (page, store) =>
+    page.evaluate(
+        (s) => new Promise((res, rej) => {
+            const open = indexedDB.open('logos-calc-db');
+            open.onerror = rej;
+            open.onsuccess = () => {
+                const db = open.result;
+                const get = db.transaction(s).objectStore(s).getAll();
+                get.onsuccess = () => { db.close(); res(get.result); };
+                get.onerror = rej;
+            };
+        }),
+        store
+    );
+
+async function failedDelete(page) {
+    await page.evaluate(() => {
+        IDBObjectStore.prototype.delete = () => { throw new DOMException('simulated failure', 'UnknownError'); };
+    });
+    await page.click('button[title="Delete Notebook"]');
+    await sleep(1000);
+    await setCode(page, 0, 'edited_after_failed_delete = 1');
+    await sleep(2500);
+    const stored = JSON.stringify(await storedRows(page, 'notebooks'));
+    check('edits are still saved after a failed delete', stored.includes('edited_after_failed_delete'));
+}
+
+async function renameIsKept(page) {
+    // A rename (as from another tab) that this tab has not heard about yet
+    await page.evaluate(() => new Promise((res) => {
+        const open = indexedDB.open('logos-calc-db');
+        open.onsuccess = () => {
+            const tx = open.result.transaction('meta', 'readwrite');
+            const store = tx.objectStore('meta');
+            store.getAll().onsuccess = (e) => store.put({ ...e.target.result[0], title: 'Renamed Elsewhere' });
+            tx.oncomplete = () => { open.result.close(); res(); };
+        };
+    }));
+    await setCode(page, 0, 'autosave_after_rename = 1');
+    await sleep(2500);
+    const [meta] = await storedRows(page, 'meta');
+    check('autosave does not revert a rename', meta.title === 'Renamed Elsewhere', meta.title);
+}
+
+async function docsSurviveOtherTab(page) {
+    await clickButton(page, 'Documentation Search');
+    await sleep(500);
+    await page.type('input[placeholder^="Search docs"]', 'simplify');
+    await page.keyboard.press('Enter');
+    await sleep(2000);
+    await page.evaluate(() => {
+        [...document.querySelectorAll('button span.font-mono')].find((s) => s.textContent === 'simplify').click();
+    });
+    await sleep(1500);
+    const docTitle = () => page.evaluate(() => [...document.querySelectorAll('h3')].some((h) => h.textContent === 'simplify'));
+    const opened = await docTitle();
+
+    const other = await page.browserContext().newPage();
+    await other.setViewport({ width: 1440, height: 900 });
+    await other.goto(URL, { waitUntil: 'domcontentloaded' });
+    await waitForEngine(other);
+    await sleep(1000);
+    await setCode(other, 0, 'edited_in_other_tab = 1');
+    await sleep(3000);
+    await page.bringToFront();
+    await sleep(1000);
+    const reloaded = await page.evaluate(() => window.monaco.editor.getEditors()[0].getValue());
+    check('documentation stays open when another tab saves',
+        opened && reloaded === 'edited_in_other_tab = 1' && await docTitle(), `opened=${opened} cell=${reloaded}`);
+}
+
+async function touchActions(page) {
+    await page.setViewport({ width: 1024, height: 768, hasTouch: true, isMobile: true });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForEngine(page);
+    await sleep(1000);
+    const opacity = (title) => page.evaluate((t) => {
+        const b = document.querySelector(`button[title="${t}"]`);
+        return b ? getComputedStyle(b).opacity : 'missing';
+    }, title);
+    for (const title of ['Backup (JSON)', 'Export .ipynb', 'Delete Notebook']) {
+        const value = await opacity(title);
+        check(`touch screens show "${title}"`, value === '1', value);
+    }
+    await clickButton(page, 'Variable Inspector');
+    await sleep(500);
+    for (const title of ['Set assumptions & numerical range', 'Delete variable']) {
+        const value = await opacity(title);
+        check(`touch screens show "${title}"`, value === '1', value);
+    }
+}
+
+async function deleteAllWording(page) {
+    await clickButton(page, 'More Actions');
+    await sleep(300);
+    check('the menu says that every notebook is deleted', await clickButton(page, 'Delete All Notebooks'));
+}
+
+const SCENARIOS = [
+    engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput, variableInspector,
+    failedDelete, renameIsKept, docsSurviveOtherTab, touchActions, deleteAllWording,
+];
 
 async function main() {
     console.log(`Robustness E2E against ${URL}`);

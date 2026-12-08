@@ -63,6 +63,21 @@ export const storage = {
     },
 
     /**
+     * Saves the cells of an existing notebook. The stored title wins over the given one, so that a
+     * save based on out-of-date meta cannot undo a rename.
+     */
+    async saveCells(meta: NotebookMeta, cells: Cell[]): Promise<void> {
+        const db = await getDB();
+        const tx = db.transaction(['meta', 'notebooks'], 'readwrite');
+        const stored = await tx.objectStore('meta').get(meta.id);
+        await Promise.all([
+            tx.objectStore('meta').put(stored ? { ...meta, title: stored.title } : meta),
+            tx.objectStore('notebooks').put({ id: meta.id, cells }),
+            tx.done
+        ]);
+    },
+
+    /**
      * Updates one cell of a stored notebook in a single transaction, so that it cannot overwrite a
      * save made in between. Resolves to the new meta, or undefined when the notebook is gone.
      */
