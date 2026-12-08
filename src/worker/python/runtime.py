@@ -24,12 +24,27 @@ EQUATION_FUNCS = ('solve', 'dsolve', 'nsolve', 'solveset', 'nonlinsolve', 'linso
 # Output collection
 # ---------------------------------------------------------------------------
 
-class _Sink(io.TextIOBase):
-    """Ordered text sink shared by stdout and stderr."""
+# Characters of printed text per cell, and of the text of one value. More would freeze the page
+# and bloat the saved notebook.
+_OUTPUT_LIMIT = 100_000
+_TSV_LIMIT = 1_000_000
+# Python refuses to print integers above 4300 digits by default; factorial(2000) already has 5736
+_INT_DIGITS_LIMIT = 100_000
+if hasattr(sys, 'set_int_max_str_digits'):
+    sys.set_int_max_str_digits(_INT_DIGITS_LIMIT)
 
-    def __init__(self, items, stream):
+
+class _Sink(io.TextIOBase):
+    """Ordered text sink shared by stdout and stderr.
+
+    Text is collected in chunks and joined once by _join_streams(): appending to
+    a string for every write takes quadratic time.
+    """
+
+    def __init__(self, items, stream, budget):
         self._items = items
         self._stream = stream
+        self._budget = budget  # [characters left], shared by both streams
 
     def writable(self):
         return True
@@ -37,15 +52,34 @@ class _Sink(io.TextIOBase):
     def write(self, s):
         if not s:
             return 0
-        items = self._items
-        if items and items[-1].get('kind') == 'stream' and items[-1]['stream'] == self._stream:
-            items[-1]['text'] += s
+        room = self._budget[0]
+        if room < 0:
+            return len(s)  # already truncated
+        self._append(self._stream, s[:room])
+        if len(s) > room:
+            self._budget[0] = -1
+            self._append('stderr', f'\n[Output truncated after {_OUTPUT_LIMIT:,} characters]\n', new=True)
         else:
-            items.append({'kind': 'stream', 'stream': self._stream, 'text': s})
+            self._budget[0] = room - len(s)
         return len(s)
+
+    def _append(self, stream, text, new=False):
+        if not text:
+            return
+        items = self._items
+        if not new and items and items[-1].get('kind') == 'stream' and items[-1]['stream'] == stream:
+            items[-1]['chunks'].append(text)
+        else:
+            items.append({'kind': 'stream', 'stream': stream, 'chunks': [text]})
 
     def flush(self):
         pass
+
+
+def _join_streams(items):
+    for item in items:
+        if 'chunks' in item:
+            item['text'] = ''.join(item.pop('chunks'))
 
 
 _current_items = None  # set while a cell is running; used by display()
@@ -63,12 +97,13 @@ def display(*objs):
     return None
 
 
-def _is_hidden_value(val):
+def _is_hidden_value(val, depth=0):
     """Values that are side-effect handles, not results (plots, matplotlib artists)."""
     module = getattr(type(val), '__module__', '') or ''
     if module.startswith('matplotlib') or module.startswith('sympy.plotting'):
         return True
-    if isinstance(val, (list, tuple)) and val and all(_is_hidden_value(v) for v in val):
+    # The depth limit also covers lists that contain themselves
+    if depth <= 4 and isinstance(val, (list, tuple)) and val and all(_is_hidden_value(v, depth + 1) for v in val):
         return True
     return False
 
@@ -113,8 +148,15 @@ def render_value(val):
         return None
     try:
         text = repr(val) if isinstance(val, str) else str(val)
+    except RecursionError:
+        text = f'<{type(val).__name__}: too deeply nested to display>'
+    except ValueError as e:
+        text = (f'<{type(val).__name__}: too large to display>' if 'integer string conversion' in str(e)
+                else object.__repr__(val))
     except Exception:
         text = object.__repr__(val)
+    if len(text) > _OUTPUT_LIMIT:
+        text = text[:_OUTPUT_LIMIT] + f'... [truncated, {len(text):,} characters in total]'
     latex_res = None
     if _latexable(val):
         try:
@@ -122,11 +164,16 @@ def render_value(val):
             latex_res = latex(val)
         except Exception:
             latex_res = None
+        if latex_res is not None and len(latex_res) > _OUTPUT_LIMIT:
+            latex_res = None
     try:
         math_actions = _supports_math_actions(val)
     except Exception:
         math_actions = False
-    return {'text': text, 'latex': latex_res, 'tsv': get_tsv(val), 'math_actions': math_actions}
+    tsv = get_tsv(val)
+    if tsv is not None and len(tsv) > _TSV_LIMIT:
+        tsv = None
+    return {'text': text, 'latex': latex_res, 'tsv': tsv, 'math_actions': math_actions}
 
 
 def get_tsv(val):
@@ -222,6 +269,10 @@ def load_extended_context(ctx):
 # Static analysis helpers
 # ---------------------------------------------------------------------------
 
+# Scopes whose reads of unbound names resolve in the cell's namespace
+_MODULE_LEVEL_SCOPES = frozenset({'global', 'listcomp', 'setcomp', 'dictcomp', 'genexp'})
+
+
 class CodeAnalyzer(ast.NodeVisitor):
     """Finds names read at module level that are never defined (for the quick-fix button)."""
 
@@ -231,6 +282,7 @@ class CodeAnalyzer(ast.NodeVisitor):
         self.defined_in_scope = {'global': set()}
         self.candidates = set()
         self.excluded = set()
+        self.comprehension_targets = []
         self.reserved = set(keyword.kwlist)
         self.reserved.update(dir(builtins))
         self.reserved.update({'I', 'E', 'N', 'S', 'O', 'pi', 'oo', 'zoo', 'nan', 'true', 'false'})
@@ -295,9 +347,14 @@ class CodeAnalyzer(ast.NodeVisitor):
         self.exit_scope()
 
     def _comp(self, node, name):
+        # Collected up front: the element is visited before the "for" clauses that bind its names
+        self.comprehension_targets.append({
+            n.id for gen in node.generators for n in ast.walk(gen.target) if isinstance(n, ast.Name)
+        })
         self.enter_scope(name)
         self.generic_visit(node)
         self.exit_scope()
+        self.comprehension_targets.pop()
 
     def visit_ListComp(self, node):
         self._comp(node, 'listcomp')
@@ -315,8 +372,9 @@ class CodeAnalyzer(ast.NodeVisitor):
         current_scope = self.scope_stack[-1]
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self.defined_in_scope.setdefault(current_scope, set()).add(node.id)
-        elif isinstance(node.ctx, ast.Load) and current_scope == 'global':
-            self.candidates.add(node.id)
+        elif isinstance(node.ctx, ast.Load) and all(s in _MODULE_LEVEL_SCOPES for s in self.scope_stack):
+            if not any(node.id in names for names in self.comprehension_targets):
+                self.candidates.add(node.id)
 
     def visit_Call(self, node):
         self._exclude_complex_node(node.func)
@@ -460,8 +518,9 @@ def execute_cell(code, ctx, execution_count=None):
     filename = f'<cell-{execution_count}>' if execution_count is not None else '<cell>'
     items = []
     old_out, old_err = sys.stdout, sys.stderr
-    sys.stdout = _Sink(items, 'stdout')
-    sys.stderr = _Sink(items, 'stderr')
+    budget = [_OUTPUT_LIMIT]
+    sys.stdout = _Sink(items, 'stdout', budget)
+    sys.stderr = _Sink(items, 'stderr', budget)
     _current_items = items
     error_data = None
     result_val = None
@@ -493,9 +552,10 @@ def execute_cell(code, ctx, execution_count=None):
             if result_val is not None:
                 ctx['_'] = result_val
                 if execution_count is not None:
-                    if 'Out' not in ctx:
-                        ctx['Out'] = _OutHistory()
-                    ctx['Out'][execution_count] = result_val
+                    # The user may have rebound Out to something of their own
+                    history = ctx.setdefault('Out', _OutHistory())
+                    if isinstance(history, _OutHistory):
+                        history[execution_count] = result_val
                     ctx[f'_{execution_count}'] = result_val
     except BaseException as e:
         if isinstance(e, SyntaxError) and code != original_code and e.lineno:
@@ -505,13 +565,14 @@ def execute_cell(code, ctx, execution_count=None):
     finally:
         sys.stdout, sys.stderr = old_out, old_err
         _current_items = None
+        _join_streams(items)
 
     # Rendering a large result or saving plots can take long, so Stop may land here as well;
     # it must still come back as an interrupted result with the output captured so far
     result = None
     try:
         result = render_value(result_val)
-    except KeyboardInterrupt as e:
+    except BaseException as e:
         if error_data is None:
             error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
 
@@ -519,16 +580,23 @@ def execute_cell(code, ctx, execution_count=None):
     if 'plt' in ctx:
         plt_local = ctx['plt']
         try:
-            for fignum in plt_local.get_fignums():
-                plt_local.figure(fignum)
-                buf = io.BytesIO()
-                plt_local.savefig(buf, format='png', bbox_inches='tight')
-                images.append(base64.b64encode(buf.getvalue()).decode('utf-8'))
+            try:
+                fignums = plt_local.get_fignums()
+            except Exception:
+                fignums = []  # "plt" is a name of the user's own
+            for fignum in fignums:
+                try:
+                    plt_local.figure(fignum)
+                    buf = io.BytesIO()
+                    plt_local.savefig(buf, format='png', bbox_inches='tight')
+                    images.append(base64.b64encode(buf.getvalue()).decode('utf-8'))
+                except Exception as e:
+                    # Report it, and still draw the remaining figures
+                    if error_data is None:
+                        error_data = format_error(e, filename=filename)
         except KeyboardInterrupt as e:
             if error_data is None:
                 error_data = format_error(e, code=code, ctx_keys=list(ctx.keys()), filename=filename)
-        except Exception:
-            pass
         finally:
             try:
                 plt_local.close('all')
