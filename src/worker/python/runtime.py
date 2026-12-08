@@ -24,9 +24,11 @@ EQUATION_FUNCS = ('solve', 'dsolve', 'nsolve', 'solveset', 'nonlinsolve', 'linso
 # Output collection
 # ---------------------------------------------------------------------------
 
-# Characters of printed text per cell, and of the text of one value. More would freeze the page
-# and bloat the saved notebook.
+# Characters of printed and displayed text per cell, and of the text of one value. More would
+# freeze the page and bloat the saved notebook.
 _OUTPUT_LIMIT = 100_000
+# A displayed value counts for at least this much, which also limits their number
+_DISPLAY_MIN_COST = 100
 _TSV_LIMIT = 1_000_000
 # Python refuses to print integers above 4300 digits by default; factorial(2000) already has 5736
 _INT_DIGITS_LIMIT = 100_000
@@ -39,6 +41,9 @@ class _Sink(io.TextIOBase):
 
     Text is collected in chunks and joined once by _join_streams(): appending to
     a string for every write takes quadratic time.
+
+    A sink can outlive its cell, for example in a logging handler. After close_cell()
+    it passes writes on to the sink of the cell that is running then.
     """
 
     def __init__(self, items, stream, budget):
@@ -49,31 +54,43 @@ class _Sink(io.TextIOBase):
     def writable(self):
         return True
 
+    def close_cell(self):
+        self._items = None
+
     def write(self, s):
         if not s:
             return 0
+        if self._items is None:
+            live = _live_sinks.get(self._stream)
+            return live.write(s) if live is not None else len(s)
         room = self._budget[0]
         if room < 0:
             return len(s)  # already truncated
         self._append(self._stream, s[:room])
         if len(s) > room:
-            self._budget[0] = -1
-            self._append('stderr', f'\n[Output truncated after {_OUTPUT_LIMIT:,} characters]\n', new=True)
+            _truncate(self._items, self._budget)
         else:
             self._budget[0] = room - len(s)
         return len(s)
 
-    def _append(self, stream, text, new=False):
+    def _append(self, stream, text):
         if not text:
             return
         items = self._items
-        if not new and items and items[-1].get('kind') == 'stream' and items[-1]['stream'] == stream:
+        if items and items[-1].get('kind') == 'stream' and items[-1]['stream'] == stream:
             items[-1]['chunks'].append(text)
         else:
             items.append({'kind': 'stream', 'stream': stream, 'chunks': [text]})
 
     def flush(self):
         pass
+
+
+def _truncate(items, budget):
+    """Notes once that the rest of the cell's output is dropped."""
+    budget[0] = -1
+    notice = f'\n[Output truncated after {_OUTPUT_LIMIT:,} characters]\n'
+    items.append({'kind': 'stream', 'stream': 'stderr', 'chunks': [notice]})
 
 
 def _join_streams(items):
@@ -83,15 +100,23 @@ def _join_streams(items):
 
 
 _current_items = None  # set while a cell is running; used by display()
+_current_budget = None  # the running cell's output budget
+_live_sinks = {}  # stream name -> sink of the running cell
 
 
 def display(*objs):
     """Show one or more values in order, like Jupyter's display()."""
     for obj in objs:
+        if _current_items is not None and _current_budget[0] <= 0:
+            if _current_budget[0] == 0:
+                _truncate(_current_items, _current_budget)
+            break
         rendered = render_value(obj)
         if rendered is not None and _current_items is not None:
             rendered['kind'] = 'display'
             _current_items.append(rendered)
+            cost = max(len(rendered['text']), _DISPLAY_MIN_COST)
+            _current_budget[0] = max(_current_budget[0] - cost, 0)
         elif rendered is not None:
             print(rendered['text'])
     return None
@@ -271,8 +296,9 @@ def load_extended_context(ctx):
 # Static analysis helpers
 # ---------------------------------------------------------------------------
 
+_COMPREHENSION_SCOPES = frozenset({'listcomp', 'setcomp', 'dictcomp', 'genexp'})
 # Scopes whose reads of unbound names resolve in the cell's namespace
-_MODULE_LEVEL_SCOPES = frozenset({'global', 'listcomp', 'setcomp', 'dictcomp', 'genexp'})
+_MODULE_LEVEL_SCOPES = _COMPREHENSION_SCOPES | {'global'}
 
 
 class CodeAnalyzer(ast.NodeVisitor):
@@ -369,6 +395,12 @@ class CodeAnalyzer(ast.NodeVisitor):
 
     def visit_GeneratorExp(self, node):
         self._comp(node, 'genexp')
+
+    def visit_NamedExpr(self, node):
+        # ":=" inside a comprehension binds in the scope around it
+        scope = next(s for s in reversed(self.scope_stack) if s not in _COMPREHENSION_SCOPES)
+        self.defined_in_scope.setdefault(scope, set()).add(node.target.id)
+        self.visit(node.value)
 
     def visit_Name(self, node):
         current_scope = self.scope_stack[-1]
@@ -507,7 +539,7 @@ def _show_original_line(e, code, original_code):
 
 
 def execute_cell(code, ctx, execution_count=None):
-    global _current_items
+    global _current_items, _current_budget
     if 'plt' in ctx:
         try:
             ctx['plt'].close('all')
@@ -521,9 +553,11 @@ def execute_cell(code, ctx, execution_count=None):
     items = []
     old_out, old_err = sys.stdout, sys.stderr
     budget = [_OUTPUT_LIMIT]
-    sys.stdout = _Sink(items, 'stdout', budget)
-    sys.stderr = _Sink(items, 'stderr', budget)
+    sinks = {name: _Sink(items, name, budget) for name in ('stdout', 'stderr')}
+    sys.stdout, sys.stderr = sinks['stdout'], sinks['stderr']
+    _live_sinks.update(sinks)
     _current_items = items
+    _current_budget = budget
     error_data = None
     result_val = None
 
@@ -567,6 +601,10 @@ def execute_cell(code, ctx, execution_count=None):
     finally:
         sys.stdout, sys.stderr = old_out, old_err
         _current_items = None
+        _current_budget = None
+        _live_sinks.clear()
+        for sink in sinks.values():
+            sink.close_cell()
         _join_streams(items)
 
     # Rendering a large result or saving plots can take long, so Stop may land here as well;

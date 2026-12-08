@@ -476,3 +476,41 @@ def test_names_shadowed_before_the_extensions_loaded_can_be_restored(ns, ctx, mo
     assert ctx['Point'] == 5
     ns['_delete_variable'](ctx, 'Point')
     assert run(ns, ctx, 'Point(1, 2)')['result']['text'] == 'Point2D(1, 2)'
+
+
+def test_a_stream_kept_from_an_earlier_cell_writes_to_the_running_one(ns, ctx):
+    first = run(ns, ctx, 'import sys\nout = sys.stdout\nprint("a")', 1)
+    second = run(ns, ctx, 'print("b", file=out)', 2)
+    assert second['error'] is None
+    assert stdout_of(second) == 'b\n'
+    assert stdout_of(first) == 'a\n'
+
+
+def test_a_logging_handler_keeps_working_in_later_cells(ns, ctx):
+    run(ns, ctx, '\n'.join([
+        'import logging',
+        'log = logging.getLogger("logos-test")',
+        'log.handlers = [logging.StreamHandler()]',
+        'log.propagate = False',
+        'log.warning("a")',
+    ]), 1)
+    res = run(ns, ctx, 'log.warning("b")', 2)
+    assert [(i['stream'], i['text']) for i in res['items']] == [('stderr', 'b\n')]
+
+
+def test_display_calls_are_limited(ns, ctx):
+    res = run(ns, ctx, 'for i in range(100000):\n    display(i)\n"done"')
+    assert len(res['items']) <= 1001
+    assert 'truncated' in res['items'][-1]['text']
+    assert res['error'] is None and res['result']['text'] == "'done'"
+
+
+def test_one_large_display_is_still_shown(ns, ctx):
+    res = run(ns, ctx, 'display("a" * 10**6)')
+    assert [i['kind'] for i in res['items']] == ['display']
+
+
+def test_walrus_in_a_comprehension_is_not_reported_as_missing(ns, ctx):
+    # The error comes first, so m is not in the namespace yet
+    res = run(ns, ctx, 'undefined_name\n[(m := i, m + 1) for i in range(3)]')
+    assert res['error']['missingVariables'] == ['undefined_name']
