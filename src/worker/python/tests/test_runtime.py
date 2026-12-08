@@ -432,3 +432,47 @@ def test_rebinding_out_does_not_break_later_cells(ns, ctx):
 ])
 def test_missing_names_inside_comprehensions(ns, ctx, code, missing):
     assert run(ns, ctx, code)['error']['missingVariables'] == missing
+
+
+def test_define_variable_error_is_a_short_message(ns, ctx):
+    contradiction = {'nonnegative': True, 'nonpositive': True, 'nonzero': True}
+    message = ns['_try_define_variable'](ctx, 'a', contradiction)
+    assert 'contradict' in message and '\n' not in message
+    assert 'a' not in ctx
+    assert ns['_try_define_variable'](ctx, '1a', {}) == "Invalid variable name: '1a'"
+    assert ns['_try_define_variable'](ctx, 'a', {'positive': True}) is None
+    assert ctx['a'].is_positive
+
+
+def test_deleting_a_shadowing_variable_restores_the_builtin(ns, ctx):
+    run(ns, ctx, 'E = 5\nsolve = 1\nmine = 2')
+    for name in ('E', 'solve', 'mine'):
+        ns['_delete_variable'](ctx, name)
+    assert 'mine' not in ctx
+    assert run(ns, ctx, 'solve(log(x) - 1, x)')['result']['text'] == '[E]'
+    names = {v['name'] for v in ns['_get_variables'](ctx)}
+    assert not names & {'E', 'solve'}
+
+
+def test_deleting_a_default_symbol_removes_it(ns, ctx):
+    ns['_delete_variable'](ctx, 'x')
+    ns['_delete_variable'](ctx, 'not_there')
+    assert 'x' not in ctx
+
+
+def test_names_shadowed_before_the_extensions_loaded_can_be_restored(ns, ctx, monkeypatch):
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        import sys
+        import types
+        fake = types.ModuleType('matplotlib')
+        fake.use = lambda *_: None
+        fake.pyplot = types.ModuleType('matplotlib.pyplot')
+        monkeypatch.setitem(sys.modules, 'matplotlib', fake)
+        monkeypatch.setitem(sys.modules, 'matplotlib.pyplot', fake.pyplot)
+    run(ns, ctx, 'Point = 5')
+    ns['load_extended_context'](ctx)
+    assert ctx['Point'] == 5
+    ns['_delete_variable'](ctx, 'Point')
+    assert run(ns, ctx, 'Point(1, 2)')['result']['text'] == 'Point2D(1, 2)'

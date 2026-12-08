@@ -137,7 +137,38 @@ async function engineOutput(page) {
         `${Date.now() - started}ms`);
 }
 
-const SCENARIOS = [engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput];
+async function variableInspector(page) {
+    await runCell(page, 0, 'E = 5');
+    await clickButton(page, 'Variable Inspector');
+    await sleep(500);
+    await page.evaluate(() => {
+        const row = [...document.querySelectorAll('button[title="Delete variable"]')]
+            .map((b) => b.closest('.p-4'))
+            .find((r) => r.querySelector('span.font-mono')?.textContent === 'E');
+        row.querySelector('button[title="Delete variable"]').click();
+    });
+    await sleep(1000);
+    const t = await runCell(page, 0, 'log(E)');
+    check('deleting a variable restores the built-in it shadowed', /Out \[\d+\]: 1/.test(t), t);
+
+    await clickButton(page, 'Define Variable');
+    await sleep(500);
+    await clickButton(page, '+ Specify individual assumptions');
+    await sleep(300);
+    for (const key of ['positive (', 'nonnegative (', 'nonpositive (', 'nonzero (']) {
+        await page.evaluate((k) => {
+            const label = [...document.querySelectorAll('[role="dialog"] label')].find((l) => l.innerText.startsWith(k));
+            label.querySelector('input').click();
+        }, key);
+        await sleep(150);
+    }
+    await clickButton(page, 'Apply to Session');
+    await sleep(1500);
+    const dialog = await page.evaluate(() => document.querySelector('[role="dialog"]')?.innerText || '');
+    check('a rejected definition shows a short message', dialog.includes('contradict') && !dialog.includes('Traceback'), dialog.slice(-200));
+}
+
+const SCENARIOS = [engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput, variableInspector];
 
 async function main() {
     console.log(`Robustness E2E against ${URL}`);
