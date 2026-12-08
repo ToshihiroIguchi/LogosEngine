@@ -121,7 +121,23 @@ async function backgroundResult(page) {
     check('a result finished in the background is kept', /Out \[\d+\]: 42/.test(back.replace(/(\d)\s+(?=\d)/g, '$1')), back);
 }
 
-const SCENARIOS = [engineCrashRecovery, stopAcrossNotebooks, backgroundResult];
+async function engineOutput(page) {
+    let t = await runCell(page, 0, ['plt.plot([1, 2])', "plt.title(r'$\\foo$')"].join('\n'));
+    check('a figure that cannot be drawn reports an error', /VALUEERROR/i.test(t), t);
+
+    t = await runCell(page, 0, 'factorial(2000)');
+    check('integers above 4300 digits are displayed', !t.includes('object at 0x') && /Out \[\d+\]:/.test(t), t.slice(0, 120));
+
+    t = await runCell(page, 0, ["print('kept')", 'a = []', 'a.append(a)', 'a'].join('\n'));
+    check('a self-containing list is displayed', t.includes('[[...]]') && !/ERROR/.test(t), t.slice(0, 200));
+
+    const started = Date.now();
+    t = await runCell(page, 0, ['for i in range(200000):', '    print(i)'].join('\n'));
+    check('flooding output is truncated quickly', t.includes('Output truncated') && Date.now() - started < 15000,
+        `${Date.now() - started}ms`);
+}
+
+const SCENARIOS = [engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput];
 
 async function main() {
     console.log(`Robustness E2E against ${URL}`);

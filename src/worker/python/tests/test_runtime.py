@@ -336,3 +336,99 @@ def test_syntax_error_on_rewritten_line_shows_typed_source(ns, ctx):
     assert err['errorName'] == 'SyntaxError'
     assert 'solve(x = 1 +)' in err['traceback']
     assert ')-(' not in err['traceback']
+
+
+def test_printed_output_is_limited(ns, ctx):
+    res = run(ns, ctx, 'for i in range(100000):\n    print(i)\n"done"')
+    limit = ns['_OUTPUT_LIMIT']
+    assert len(stdout_of(res)) == limit
+    assert stdout_of(res).startswith('0\n1\n2\n')
+    assert 'truncated' in res['items'][-1]['text'] and res['items'][-1]['stream'] == 'stderr'
+    assert res['error'] is None and res['result']['text'] == "'done'"
+
+
+def test_many_small_writes_are_joined(ns, ctx):
+    res = run(ns, ctx, 'for i in range(3):\n    print(i, end="")')
+    assert [i['text'] for i in res['items']] == ['012']
+
+
+def test_huge_result_text_is_limited(ns, ctx):
+    res = run(ns, ctx, '"a" * 10**6')
+    assert len(res['result']['text']) < ns['_OUTPUT_LIMIT'] + 100
+    assert 'truncated' in res['result']['text']
+
+
+@pytest.mark.parametrize('code', ['a = []\na.append(a)\na', 'a = [1]\nfor _i in range(10**5):\n    a = [a]\na'])
+def test_recursive_values_do_not_break_the_cell(ns, ctx, code):
+    res = run(ns, ctx, 'print("kept")\n' + code)
+    assert res['error'] is None
+    assert stdout_of(res) == 'kept\n'
+    assert res['result']['text']
+
+
+def test_failure_while_rendering_keeps_output(ns, ctx, monkeypatch):
+    def boom(_):
+        raise RuntimeError('render failed')
+
+    monkeypatch.setitem(ns, 'render_value', boom)
+    res = run(ns, ctx, 'print("kept")\n1')
+    assert res['error']['errorName'] == 'RuntimeError'
+    assert stdout_of(res) == 'kept\n'
+
+
+def test_integers_beyond_pythons_default_digit_limit(ns, ctx):
+    res = run(ns, ctx, 'factorial(2000)')
+    assert res['result']['text'].startswith('33162750') and res['result']['latex']
+    assert run(ns, ctx, 'print(2**20000)', 2)['error'] is None
+
+
+def test_integer_too_large_to_print_is_described(ns, ctx):
+    res = run(ns, ctx, '10**200000')
+    assert 'too large to display' in res['result']['text']
+
+
+def test_figure_save_errors_are_reported(ns, ctx):
+    class FakePlt:
+        def __init__(self):
+            self.saved = []
+
+        def close(self, *_):
+            pass
+
+        def get_fignums(self):
+            return [1, 2]
+
+        def figure(self, number):
+            self.current = number
+
+        def savefig(self, buf, **_):
+            if self.current == 1:
+                raise ValueError('bad mathtext')
+            buf.write(b'png')
+
+    ctx['plt'] = FakePlt()
+    res = run(ns, ctx, 'None')
+    assert res['error']['errorName'] == 'ValueError'
+    assert res['error']['message'] == 'bad mathtext'
+    assert len(res['images']) == 1
+
+
+def test_plt_rebound_by_the_user_is_ignored(ns, ctx):
+    assert run(ns, ctx, 'plt = 5\nplt')['error'] is None
+
+
+def test_rebinding_out_does_not_break_later_cells(ns, ctx):
+    run(ns, ctx, 'Out = 5', 1)
+    res = run(ns, ctx, '1 + 1', 2)
+    assert res['error'] is None and res['result']['text'] == '2'
+    assert ctx['Out'] == 5
+
+
+@pytest.mark.parametrize('code, missing', [
+    ('[a*i for i in range(3)]', ['a']),
+    ('{i: b for i in range(3)}', ['b']),
+    ('sum(c*i*j for i in range(3) for j in range(i))', ['c']),
+    ('[[d*i for i in range(2)] for j in range(2)]', ['d']),
+])
+def test_missing_names_inside_comprehensions(ns, ctx, code, missing):
+    assert run(ns, ctx, code)['error']['missingVariables'] == missing
