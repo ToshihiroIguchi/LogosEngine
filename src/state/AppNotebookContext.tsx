@@ -112,6 +112,10 @@ function createDefaultCells(): Cell[] {
 
 const byRecent = (a: NotebookMeta, b: NotebookMeta) => b.updatedAt - a.updatedAt;
 
+/** Records a save in the list without touching the title, which may have been changed meanwhile. */
+const touchMeta = (list: NotebookMeta[], id: string, updatedAt: number) =>
+    list.map((m) => (m.id === id ? { ...m, updatedAt } : m)).sort(byRecent);
+
 /** Cells as stored: transient execution state is never persisted. */
 const toStoredCells = (cells: Cell[]): Cell[] => cells.map((c) => (c.isExecuting ? { ...c, isExecuting: false } : c));
 
@@ -207,8 +211,11 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         setCells(updater);
     }, []);
 
-    /** Swaps in a notebook that is already saved (opened, imported, created). */
-    const replaceCells = useCallback((next: Cell[]) => {
+    /**
+     * Swaps in a notebook that is already saved (opened, imported, created, or reloaded).
+     * Reloading the open notebook keeps the documentation the user is reading.
+     */
+    const replaceCells = useCallback((next: Cell[], { keepDocumentation = false } = {}) => {
         revisionRef.current += 1;
         savedRevisionRef.current = revisionRef.current;
         const shown = next.map((c) => {
@@ -227,9 +234,11 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         // number would let a new result overwrite one that cells still refer to
         executionCountRef.current = Math.max(executionCountRef.current, maxExecutionCount(next) + 1);
         pendingRunIdsRef.current = [];
-        // Drop any docs response still in flight for the previous notebook
-        docsTokenRef.current += 1;
-        setActiveDocumentation(null);
+        if (!keepDocumentation) {
+            // Drop any docs response still in flight for the previous notebook
+            docsTokenRef.current += 1;
+            setActiveDocumentation(null);
+        }
     }, []);
 
     const broadcast = useCallback((message: { type: 'saved' | 'list-changed'; id?: string }) => {
@@ -265,7 +274,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (!meta) return false;
         const updatedMeta = { ...meta, updatedAt: Date.now() };
         try {
-            await storage.saveNotebook(updatedMeta, { id, cells: toStoredCells(cellsRef.current) });
+            await storage.saveCells(updatedMeta, toStoredCells(cellsRef.current));
         } catch (err) {
             console.error('Failed to save notebook:', err);
             setSaveStatus('error');
@@ -275,9 +284,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (deletedIdsRef.current.has(id)) return true;
 
         savedRevisionRef.current = Math.max(savedRevisionRef.current, revision);
-        setFileList((prev) => (prev.some((m) => m.id === id)
-            ? prev.map((m) => (m.id === id ? updatedMeta : m)).sort(byRecent)
-            : prev));
+        setFileList((prev) => touchMeta(prev, id, updatedMeta.updatedAt));
         if (currentNotebookIdRef.current === id) {
             const stillDirty = revisionRef.current !== savedRevisionRef.current;
             setSaveStatus(stillDirty ? 'saving' : 'saved');
@@ -403,12 +410,25 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const deleteNotebook = useCallback(async (id: string) => {
         deletedIdsRef.current.add(id);
         const wasCurrent = currentNotebookIdRef.current === id;
+        const savedRevision = savedRevisionRef.current;
         if (wasCurrent) {
             // Nothing of the deleted notebook may be written back
             savedRevisionRef.current = revisionRef.current;
             setSaveStatus('saved');
         }
-        await storage.deleteNotebook(id);
+        try {
+            await storage.deleteNotebook(id);
+        } catch (err) {
+            // The notebook is still there: go on saving it
+            console.error('Failed to delete notebook:', err);
+            deletedIdsRef.current.delete(id);
+            if (currentNotebookIdRef.current === id) {
+                savedRevisionRef.current = savedRevision;
+                void persistCurrent();
+            }
+            alert(`Failed to delete the notebook: ${err instanceof Error ? err.message : String(err)}`);
+            return;
+        }
         void resetContext(id, true);
         setFileList((prev) => prev.filter((m) => m.id !== id));
         broadcast({ type: 'list-changed' });
@@ -422,7 +442,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
                 await createNotebook();
             }
         }
-    }, [resetContext, broadcast, openNotebook, createNotebook]);
+    }, [resetContext, broadcast, openNotebook, createNotebook, persistCurrent]);
 
     const renameNotebook = useCallback(async (id: string, title: string) => {
         const meta = fileListRef.current.find((m) => m.id === id);
@@ -501,7 +521,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         for (const key of [...liveResultsRef.current]) {
             if (key.startsWith(`${id}:`)) liveResultsRef.current.delete(key);
         }
-        replaceCells(loaded);
+        replaceCells(loaded, { keepDocumentation: true });
     }, [readNotebookCells, replaceCells]);
 
     /**
@@ -685,7 +705,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         try {
             const meta = await storage.patchCell(notebookId, cellId, patch);
             if (!meta) return;
-            setFileList((prev) => prev.map((m) => (m.id === notebookId ? meta : m)).sort(byRecent));
+            setFileList((prev) => touchMeta(prev, notebookId, meta.updatedAt));
             broadcast({ type: 'saved', id: notebookId });
         } catch (err) {
             console.error('Failed to store the result of a background execution:', err);
