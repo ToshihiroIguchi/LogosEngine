@@ -19,7 +19,7 @@ export const MainContainer: React.FC = () => {
         cells, addCell, executeAll, interrupt, isReady, initError, retryInit, importNotebook,
         isSidebarOpen, setIsSidebarOpen, clearAllOutputs, resetNotebook, isGraphicsReady,
         graphicsError, retryGraphics,
-        fileList, currentNotebookId, saveStatus, saveError, hasConflict, resolveConflict, renameNotebook
+        fileList, currentNotebookId, hasRunningCells, saveStatus, saveError, hasConflict, resolveConflict, renameNotebook
     } = useNotebook();
     const { exportJson, exportJupyter } = useExport();
     const [showMenu, setShowMenu] = useState(false);
@@ -220,7 +220,7 @@ export const MainContainer: React.FC = () => {
 
                         <div className="h-6 w-px bg-gray-200 mx-1" />
 
-                        {isExecutingAny && (
+                        {hasRunningCells && (
                             <button onClick={interrupt} className="flex items-center gap-2 px-4 py-1.5 bg-red-50 text-red-600 rounded-lg shadow-sm border border-red-200 hover:bg-red-100 transition-all font-medium text-xs animate-pulse">
                                 <Square size={14} fill="currentColor" />Stop
                             </button>

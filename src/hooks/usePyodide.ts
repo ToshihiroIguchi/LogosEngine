@@ -144,7 +144,9 @@ export function usePyodide(onEngineReset?: () => void) {
                         return;
                     case 'FATAL':
                         console.error('Engine crashed:', data.message);
-                        // The restarted engine starts empty; pending requests fail as "interrupted"
+                        // The restarted engine starts empty. Requests that never ran count as interrupted,
+                        // so that Run All stops
+                        failPending('The engine crashed and was restarted before this request ran.', true);
                         onEngineResetRef.current?.();
                         initWorkerRef.current?.();
                         return;

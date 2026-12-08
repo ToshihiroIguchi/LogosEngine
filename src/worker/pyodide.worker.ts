@@ -52,12 +52,34 @@ const PYTHON_SOURCE = `${preprocessSource}\n${runtimeSource.replaceAll('__CORE_S
 // Python call helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Frees a PyProxy. After a fatal crash every call into the interpreter throws, and a throw from a
+ * `finally` block would replace the error that tells what actually happened.
+ */
+function destroyQuietly(proxy: any) {
+    try {
+        proxy.destroy();
+    } catch (e) {
+        console.warn('Worker: Failed to free a Python object', e);
+    }
+}
+
+/** A crashed interpreter refuses every call, whatever the error that crashed it looked like. */
+function isEngineDead(): boolean {
+    try {
+        pyodide.runPython('0');
+        return false;
+    } catch {
+        return true;
+    }
+}
+
 function pyToJs<T>(value: any): T {
     if (value && typeof value.toJs === 'function') {
         try {
             return value.toJs({ dict_converter: Object.fromEntries }) as T;
         } finally {
-            value.destroy();
+            destroyQuietly(value);
         }
     }
     return value as T;
@@ -68,7 +90,7 @@ function callPy<T>(name: string, ...args: any[]): T {
     try {
         return pyToJs<T>(fn(...args));
     } finally {
-        fn.destroy();
+        destroyQuietly(fn);
     }
 }
 
@@ -222,7 +244,12 @@ function runInterruptible<T>(epoch: number | undefined, fn: () => T): T {
     try {
         return fn();
     } finally {
-        pyodide.setInterruptBuffer(undefined as unknown as Uint8Array);
+        try {
+            pyodide.setInterruptBuffer(undefined as unknown as Uint8Array);
+        } catch (e) {
+            // Only a crashed interpreter refuses this; the crash itself is already propagating
+            console.warn('Worker: Failed to detach the interrupt buffer', e);
+        }
         if (cancelView) Atomics.store(cancelView, RUNNING_EPOCH_SLOT, -1);
         Atomics.store(interruptView, 0, 0);
     }
@@ -332,6 +359,7 @@ async function handleExecute(req: WorkerRequest) {
     try {
         variables = getVariables(ctx);
     } catch (e) {
+        if (isEngineDead()) throw e;
         console.warn('Worker: Failed to retrieve variables', e);
     }
 
@@ -456,16 +484,19 @@ self.onmessage = (event: MessageEvent<WorkerRequest | WorkerInitMessage>) => {
         } catch (err: any) {
             const message = err?.message ? String(err.message) : String(err);
             console.error(`Worker: ${req.action} failed`, err);
-            if (FATAL_PATTERN.test(message)) {
-                post({ type: 'FATAL', message });
-            }
+            const fatal = FATAL_PATTERN.test(message) || isEngineDead();
+            const shown = fatal
+                ? `The engine crashed and was restarted, so all variables were lost. Cause: ${message}`
+                : message;
+            // Answer first: on FATAL the page replaces this worker and fails whatever is still waiting
             post({
                 id: req.id,
                 status: 'ERROR',
-                results: [errorOutput(message)],
-                error: message,
-                message
+                results: [errorOutput(shown, fatal ? { errorName: 'EngineCrash' } : {})],
+                error: shown,
+                message: shown
             });
+            if (fatal) post({ type: 'FATAL', message });
         }
     });
 };
