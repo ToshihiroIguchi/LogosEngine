@@ -166,9 +166,11 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const savedRevisionRef = useRef(0);
     const executingRef = useRef<Set<string>>(new Set());
     const [runningCount, setRunningCount] = useState(0);
-    // Results that finished while their notebook was not shown, by cell id. They are applied when it
-    // is loaded again, which may have read storage before the result was written there.
+    // Results that finished while their notebook was not shown, by cell id, until they are stored.
+    // A notebook loaded in the meantime may have read storage before the result was written there.
     const backgroundResultsRef = useRef<Map<string, Partial<Cell>>>(new Map());
+    // Number of notebook switches in progress
+    const switchingRef = useRef(0);
     const runGenerationRef = useRef(0);
     // New cells (from the fx menu) waiting to be run once they are part of the rendered state
     const pendingRunIdsRef = useRef<string[]>([]);
@@ -336,7 +338,17 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         return { cells: notebook.cells.map((c) => ({ ...c, isExecuting: false })), repaired: false };
     }, []);
 
-    const createNotebook = useCallback(async (title: string = 'Untitled Note') => {
+    /** Runs an action that replaces the open notebook. */
+    const switchNotebook = useCallback(async (action: () => Promise<void>) => {
+        switchingRef.current += 1;
+        try {
+            await action();
+        } finally {
+            switchingRef.current -= 1;
+        }
+    }, []);
+
+    const createNotebook = useCallback((title: string = 'Untitled Note') => switchNotebook(async () => {
         if (!(await flushSave())) return;
         const id = randomUUID();
         const now = Date.now();
@@ -350,7 +362,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         currentNotebookIdRef.current = id;
         setVariables([]);
         broadcast({ type: 'list-changed' });
-    }, [flushSave, replaceCells, broadcast]);
+    }), [switchNotebook, flushSave, replaceCells, broadcast]);
 
     // Initial load
     useEffect(() => {
@@ -386,7 +398,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         void init();
     }, [createNotebook, readNotebookCells, replaceCells]);
 
-    const openNotebook = useCallback(async (id: string) => {
+    const openNotebook = useCallback((id: string) => switchNotebook(async () => {
         if (id === currentNotebookIdRef.current) return;
         const token = ++openTokenRef.current;
         try {
@@ -405,9 +417,11 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             console.error('Failed to open notebook:', err);
             alert(`Failed to open the notebook: ${err instanceof Error ? err.message : String(err)}`);
         }
-    }, [flushSave, readNotebookCells, replaceCells]);
+    }), [switchNotebook, flushSave, readNotebookCells, replaceCells]);
 
     const deleteNotebook = useCallback(async (id: string) => {
+        // Save first: if the delete fails after the user has switched away, these edits would be lost
+        if (currentNotebookIdRef.current === id) await persistCurrent();
         deletedIdsRef.current.add(id);
         const wasCurrent = currentNotebookIdRef.current === id;
         const savedRevision = savedRevisionRef.current;
@@ -478,7 +492,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         broadcast({ type: 'list-changed' });
     }, [resetContext, replaceCells, broadcast]);
 
-    const importNotebook = useCallback(async (data: unknown, fileName?: string) => {
+    const importNotebook = useCallback((data: unknown, fileName?: string) => switchNotebook(async () => {
         try {
             const { title, cells: importedCells } = normalizeImportedNotebook(data, fileName);
             if (!(await flushSave())) return;
@@ -497,7 +511,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         } catch (err) {
             alert(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
         }
-    }, [flushSave, replaceCells, broadcast]);
+    }), [switchNotebook, flushSave, replaceCells, broadcast]);
 
     // Remember the last opened notebook and the sidebar layout
     useEffect(() => {
@@ -567,7 +581,9 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
                 void refreshFileList();
                 if (message.id && message.id === currentNotebookIdRef.current) {
                     const hasLocalEdits = revisionRef.current !== savedRevisionRef.current;
-                    if (hasLocalEdits || executingRef.current.size > 0) {
+                    // Runs of other notebooks are not affected by a reload of this one
+                    const isRunningHere = cellsRef.current.some((c) => executingRef.current.has(c.id));
+                    if (hasLocalEdits || isRunningHere) {
                         setHasConflict(true);
                         hasConflictRef.current = true;
                     } else {
@@ -704,6 +720,9 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         backgroundResultsRef.current.set(cellId, patch);
         try {
             const meta = await storage.patchCell(notebookId, cellId, patch);
+            // Stored (or the notebook is gone): from now on storage is the truth, which another tab
+            // may change. After a failure the entry stays, as it is the only copy of the result
+            if (backgroundResultsRef.current.get(cellId) === patch) backgroundResultsRef.current.delete(cellId);
             if (!meta) return;
             setFileList((prev) => touchMeta(prev, notebookId, meta.updatedAt));
             broadcast({ type: 'saved', id: notebookId });
@@ -748,8 +767,10 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             if (currentNotebookIdRef.current === notebookId) {
                 updateCells((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch, isExecuting: false } : c)));
                 if (response.variables) setVariables(response.variables);
-            } else if (notebookId) {
-                // The user switched notebooks while this ran: keep the result with its own notebook
+            }
+            // The user left the notebook, or is leaving it and the state may be replaced before it
+            // is saved: keep the result with its own notebook
+            if (notebookId && (currentNotebookIdRef.current !== notebookId || switchingRef.current > 0)) {
                 void patchStoredCell(notebookId, id, patch);
             }
 

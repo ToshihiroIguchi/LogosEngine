@@ -121,6 +121,93 @@ async function backgroundResult(page) {
     check('a result finished in the background is kept', /Out \[\d+\]: 42/.test(back.replace(/(\d)\s+(?=\d)/g, '$1')), back);
 }
 
+const editorValue = (page) => page.evaluate(() => window.monaco.editor.getEditors()[0].getValue());
+
+const joinDigits = (text) => text.replace(/(\d)\s+(?=\d)/g, '$1');
+
+async function openOtherTab(page) {
+    const other = await page.browserContext().newPage();
+    await other.setViewport({ width: 1440, height: 900 });
+    await other.goto(URL, { waitUntil: 'domcontentloaded' });
+    await waitForEngine(other);
+    await sleep(1000);
+    return other;
+}
+
+async function newerSaveWinsOverBackgroundResult(page) {
+    await setCode(page, 0, 'import time\ntime.sleep(2)\n6 * 7');
+    await trigger(page, 0);
+    await sleep(500);
+    await clickButton(page, 'New Notebook');
+    await sleep(3500);
+
+    const other = await openOtherTab(page);
+    await openFromExplorer(other, 'Welcome Notebook');
+    await sleep(1500);
+    await runCell(other, 0, '1000 + 1');
+    await sleep(2500);
+
+    await page.bringToFront();
+    await openFromExplorer(page, 'Welcome Notebook');
+    await sleep(1500);
+    const back = joinDigits(await cellText(page, 0));
+    check('a newer save wins over an older background result', /Out \[\d+\]: 1001/.test(back), back);
+}
+
+async function resultDuringNotebookSwitch(page) {
+    await clickButton(page, 'New Notebook');
+    await sleep(1500);
+    await openFromExplorer(page, 'Welcome Notebook');
+    await sleep(1500);
+    // Slow reads, so that the cell finishes while the other notebook is still being loaded. The read
+    // must end less than the autosave delay after the cell, or the autosave would store the result
+    await page.evaluate(() => {
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+            const request = get.call(this, key);
+            if (this.name === 'notebooks' && this.transaction.mode === 'readonly') {
+                const listen = request.addEventListener.bind(request);
+                request.addEventListener = (type, handler, options) => listen(
+                    type, type === 'success' ? (e) => setTimeout(() => handler(e), 1300) : handler, options);
+            }
+            return request;
+        };
+    });
+    await setCode(page, 0, 'import time\ntime.sleep(1)\n6 * 7');
+    await trigger(page, 0);
+    await sleep(300);
+    await openFromExplorer(page, 'Untitled Note');
+    await sleep(4000);
+    await openFromExplorer(page, 'Welcome Notebook');
+    await sleep(4000);
+    const back = joinDigits(await cellText(page, 0));
+    check('a result that arrives while switching notebooks is kept', /Out \[\d+\]: 42/.test(back), back);
+}
+
+async function noConflictFromAnotherNotebooksRun(page) {
+    await clickButton(page, 'New Notebook');
+    await sleep(1500);
+    const other = await openOtherTab(page);
+
+    await page.bringToFront();
+    await openFromExplorer(page, 'Welcome Notebook');
+    await sleep(1500);
+    await setCode(page, 0, 'i = 0\nwhile i < 10**12:\n    i += 1');
+    await trigger(page, 0);
+    await sleep(500);
+    await openFromExplorer(page, 'Untitled Note');
+    await sleep(1500);
+
+    await other.bringToFront();
+    await setCode(other, 0, 'saved_by_other_tab = 1');
+    await sleep(3000);
+    await page.bringToFront();
+    await sleep(1000);
+    const value = await editorValue(page);
+    check('a run in another notebook does not cause a conflict', value === 'saved_by_other_tab = 1', value);
+    await clickButton(page, 'Stop');
+}
+
 async function engineOutput(page) {
     let t = await runCell(page, 0, ['plt.plot([1, 2])', "plt.title(r'$\\foo$')"].join('\n'));
     check('a figure that cannot be drawn reports an error', /VALUEERROR/i.test(t), t);
@@ -269,6 +356,7 @@ async function deleteAllWording(page) {
 const SCENARIOS = [
     engineCrashRecovery, stopAcrossNotebooks, backgroundResult, engineOutput, variableInspector,
     failedDelete, renameIsKept, docsSurviveOtherTab, touchActions, deleteAllWording,
+    newerSaveWinsOverBackgroundResult, resultDuringNotebookSwitch, noConflictFromAnotherNotebooksRun,
 ];
 
 async function main() {
