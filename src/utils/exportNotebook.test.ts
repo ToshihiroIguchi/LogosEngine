@@ -101,3 +101,21 @@ describe('convertToJupyterNotebook output details', () => {
         expect(src.startsWith('# via engine')).toBe(true);
     });
 });
+
+describe('exported environment setup cell', () => {
+    const setup = () => (convertToJupyterNotebook({ cells: [] }).cells[0].source as string[]).join('');
+
+    it('imports every plotting function the app predefines', () => {
+        const prefix = 'from sympy.plotting import ';
+        const line = setup().split('\n').find((l) => l.startsWith(prefix)) ?? '';
+        expect(line.slice(prefix.length).split(', ')).toEqual(
+            expect.arrayContaining(['plot', 'plot3d', 'plot_parametric', 'plot_implicit', 'plot3d_parametric_surface'])
+        );
+    });
+
+    it('lets sympy win over sympy.vector for names such as Point, as the app does', () => {
+        const code = setup();
+        expect(code.indexOf('from sympy.vector import *')).toBeGreaterThan(-1);
+        expect(code.indexOf('from sympy.vector import *')).toBeLessThan(code.indexOf('from sympy import *'));
+    });
+});

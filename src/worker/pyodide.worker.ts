@@ -402,7 +402,7 @@ async function handleRequest(req: WorkerRequest) {
 
         case 'DELETE_VARIABLE': {
             const ctx = getContext(notebookId);
-            if (code && ctx.has(code)) ctx.delete(code);
+            if (code) callPy('_delete_variable', ctx, code);
             post({ id, status: 'SUCCESS', results: [], variables: getVariables(ctx) });
             return;
         }
@@ -410,12 +410,16 @@ async function handleRequest(req: WorkerRequest) {
         case 'DEFINE_VARIABLE': {
             const ctx = getContext(notebookId);
             const pyAssumptions = pyodide.toPy(req.assumptions || {});
+            let error: string | undefined;
             try {
-                callPy('_define_variable', ctx, code, pyAssumptions);
+                error = callPy<string | undefined>('_try_define_variable', ctx, code, pyAssumptions);
             } finally {
-                pyAssumptions.destroy();
+                destroyQuietly(pyAssumptions);
             }
-            post({ id, status: 'SUCCESS', results: [], variables: getVariables(ctx) });
+            post({
+                id, status: error ? 'ERROR' : 'SUCCESS', results: [], variables: getVariables(ctx),
+                error, message: error
+            });
             return;
         }
 

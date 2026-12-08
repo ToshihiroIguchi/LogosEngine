@@ -212,7 +212,7 @@ def setup_context(ctx):
     ctx['display'] = display
 
     # Snapshot system objects BEFORE the default symbols so user redefinitions are visible
-    ctx['_system_objects'] = {k: id(v) for k, v in ctx.items()}
+    ctx['_system_objects'] = dict(ctx)
 
     ctx['x'], ctx['y'], ctx['z'], ctx['t'] = ctx['symbols']('x y z t')
     ctx['Out'] = _OutHistory()
@@ -239,10 +239,12 @@ def load_extended_context(ctx):
             if k in injected:
                 continue
             if k in ctx:
-                if k not in system or id(ctx[k]) != system[k]:
-                    continue  # defined or changed by the user
+                if k not in system or ctx[k] is not system[k]:
+                    # Defined or changed by the user; remembered so that deleting it restores this one
+                    system.setdefault(k, v)
+                    continue
             ctx[k] = v
-            system[k] = id(v)
+            system[k] = v
             injected.add(k)
 
     for code in ("from sympy import *", "from sympy.vector import *"):
@@ -962,7 +964,7 @@ def _get_variables(ctx):
         if name.startswith('_') or name in _HIDDEN_NAMES:
             continue
         # Hidden only while the object is still the original system object
-        if name in system_objects and id(val) == system_objects[name]:
+        if name in system_objects and val is system_objects[name]:
             continue
         # Only the builtin object itself; a user variable may well be called sum, max or id
         if val is getattr(builtins, name, None):
@@ -1030,3 +1032,26 @@ def _define_variable(ctx, name, assumptions):
         for n, s in zip(names, syms):
             ctx[n] = s
     return True
+
+
+def _try_define_variable(ctx, name, assumptions):
+    """_define_variable for the UI: returns a one-line error message instead of raising."""
+    from sympy.core.facts import InconsistentAssumptions
+    try:
+        _define_variable(ctx, name, assumptions)
+    except InconsistentAssumptions:
+        return 'These assumptions contradict each other. Remove one of them and try again.'
+    except Exception as e:
+        return str(e) or type(e).__name__
+    return None
+
+
+def _delete_variable(ctx, name):
+    """Removes a user variable. A built-in name that it had shadowed comes back."""
+    if name.startswith('_') or name not in ctx:
+        return
+    system = ctx.get('_system_objects', {})
+    if name in system and ctx[name] is not system[name]:
+        ctx[name] = system[name]
+    else:
+        del ctx[name]
