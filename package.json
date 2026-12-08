@@ -13,7 +13,8 @@
     "test:e2e": "node scripts/run_all_browser_tests.cjs",
     "test:py": "python -m pytest src/worker/python/tests -q",
     "test:serve": "python -m unittest discover -s tests",
-    "test:e2e:audit": "node scripts/e2e_audit2.cjs"
+    "test:e2e:audit": "node scripts/e2e_audit2.cjs",
+    "test:e2e:robustness": "node scripts/e2e_robustness.cjs"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

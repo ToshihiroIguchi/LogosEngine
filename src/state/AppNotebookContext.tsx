@@ -34,6 +34,8 @@ export interface NotebookData {
     fileList: NotebookMeta[];
     currentNotebookId: string | null;
     isDirty: boolean;
+    /** A cell is running or queued, in this notebook or in one the user has left. */
+    hasRunningCells: boolean;
     saveStatus: SaveStatus;
     saveError: string | null;
     /** The open notebook was changed by another browser tab while it has unsaved edits here. */
@@ -159,6 +161,10 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const revisionRef = useRef(0);
     const savedRevisionRef = useRef(0);
     const executingRef = useRef<Set<string>>(new Set());
+    const [runningCount, setRunningCount] = useState(0);
+    // Results that finished while their notebook was not shown, by cell id. They are applied when it
+    // is loaded again, which may have read storage before the result was written there.
+    const backgroundResultsRef = useRef<Map<string, Partial<Cell>>>(new Map());
     const runGenerationRef = useRef(0);
     // New cells (from the fx menu) waiting to be run once they are part of the rendered state
     const pendingRunIdsRef = useRef<string[]>([]);
@@ -205,7 +211,14 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     const replaceCells = useCallback((next: Cell[]) => {
         revisionRef.current += 1;
         savedRevisionRef.current = revisionRef.current;
-        setCells(next);
+        const shown = next.map((c) => {
+            if (executingRef.current.has(c.id)) return { ...c, isExecuting: true };
+            const result = backgroundResultsRef.current.get(c.id);
+            if (!result) return c;
+            backgroundResultsRef.current.delete(c.id);
+            return { ...c, ...result };
+        });
+        setCells(shown);
         setSaveStatus('saved');
         setSaveError(null);
         setHasConflict(false);
@@ -668,16 +681,16 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
     /** Stores a result for a cell of a notebook the user has already left. */
     const patchStoredCell = useCallback(async (notebookId: string, cellId: string, patch: Partial<Cell>) => {
         if (deletedIdsRef.current.has(notebookId)) return;
+        backgroundResultsRef.current.set(cellId, patch);
         try {
-            const notebook = await storage.getNotebook(notebookId);
-            const meta = fileListRef.current.find((m) => m.id === notebookId);
-            if (!notebook || !meta) return;
-            const nextCells = notebook.cells.map((c) => (c.id === cellId ? { ...c, ...patch, isExecuting: false } : c));
-            await storage.saveNotebook({ ...meta, updatedAt: Date.now() }, { id: notebookId, cells: nextCells });
+            const meta = await storage.patchCell(notebookId, cellId, patch);
+            if (!meta) return;
+            setFileList((prev) => prev.map((m) => (m.id === notebookId ? meta : m)).sort(byRecent));
+            broadcast({ type: 'saved', id: notebookId });
         } catch (err) {
             console.error('Failed to store the result of a background execution:', err);
         }
-    }, []);
+    }, [broadcast]);
 
     const executeCell = useCallback(async (id: string, codeOverride?: string): Promise<ExecutionOutcome> => {
         const cell = cellsRef.current.find((c) => c.id === id);
@@ -687,6 +700,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (executingRef.current.has(id)) return 'skipped';
 
         executingRef.current.add(id);
+        setRunningCount(executingRef.current.size);
         const notebookId = currentNotebookIdRef.current;
         updateCellsTransient((prev) => prev.map((c) => (c.id === id ? { ...c, isExecuting: true } : c)));
 
@@ -729,6 +743,7 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
             return 'error';
         } finally {
             executingRef.current.delete(id);
+            setRunningCount(executingRef.current.size);
             // Covers paths that returned before the state update above
             updateCellsTransient((prev) => (prev.some((c) => c.id === id && c.isExecuting)
                 ? prev.map((c) => (c.id === id ? { ...c, isExecuting: false } : c))
@@ -886,11 +901,12 @@ export const NotebookProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     // --- Context values ------------------------------------------------------------------------
 
+    const hasRunningCells = runningCount > 0;
     const data = useMemo<NotebookData>(() => ({
         cells, variables, activeDocumentation, searchResults, activeTab, isSidebarOpen,
-        fileList, currentNotebookId, isDirty, saveStatus, saveError, hasConflict
+        fileList, currentNotebookId, isDirty, hasRunningCells, saveStatus, saveError, hasConflict
     }), [cells, variables, activeDocumentation, searchResults, activeTab, isSidebarOpen,
-        fileList, currentNotebookId, isDirty, saveStatus, saveError, hasConflict]);
+        fileList, currentNotebookId, isDirty, hasRunningCells, saveStatus, saveError, hasConflict]);
 
     const status = useMemo<NotebookStatus>(() => ({
         isReady, isGraphicsReady, initError, graphicsError, focusedCellId

@@ -62,6 +62,29 @@ export const storage = {
         ]);
     },
 
+    /**
+     * Updates one cell of a stored notebook in a single transaction, so that it cannot overwrite a
+     * save made in between. Resolves to the new meta, or undefined when the notebook is gone.
+     */
+    async patchCell(notebookId: string, cellId: string, patch: Partial<Cell>): Promise<NotebookMeta | undefined> {
+        const db = await getDB();
+        const tx = db.transaction(['meta', 'notebooks'], 'readwrite');
+        const meta = await tx.objectStore('meta').get(notebookId);
+        const content = await tx.objectStore('notebooks').get(notebookId);
+        if (!meta || !content) {
+            await tx.done;
+            return undefined;
+        }
+        const updated = { ...meta, updatedAt: Date.now() };
+        const cells = content.cells.map((c) => (c.id === cellId ? { ...c, ...patch, isExecuting: false } : c));
+        await Promise.all([
+            tx.objectStore('meta').put(updated),
+            tx.objectStore('notebooks').put({ id: notebookId, cells }),
+            tx.done
+        ]);
+        return updated;
+    },
+
     async deleteNotebook(id: string): Promise<void> {
         const db = await getDB();
         const tx = db.transaction(['meta', 'notebooks'], 'readwrite');
