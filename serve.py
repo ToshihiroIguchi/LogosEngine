@@ -11,8 +11,8 @@ Usage:
     python serve.py                  # http://127.0.0.1:8300
     python serve.py --open           # also open the browser
     python serve.py --port 9000
-    python serve.py --host 0.0.0.0   # reachable from other machines on the LAN
-    python serve.py --host 0.0.0.0 --cert cert.pem --key key.pem   # LAN over HTTPS (full features)
+    python serve.py --lan            # reachable from other machines on the LAN (same as --host 0.0.0.0)
+    python serve.py --lan --cert cert.pem --key key.pem   # LAN over HTTPS (full features)
     python serve.py --update         # re-download the published site, then serve
     python serve.py --verbose        # log every request, not only failures
 """
@@ -563,7 +563,9 @@ def resolve_directory(args: argparse.Namespace) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Serve Logos Engine using only Python.")
-    parser.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN access)")
+    address = parser.add_mutually_exclusive_group()
+    address.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
+    address.add_argument("--lan", dest="host", action="store_const", const="0.0.0.0", help="let other devices on the network connect (same as --host 0.0.0.0)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default: {DEFAULT_PORT})")
     parser.add_argument("--dir", help="serve this directory instead of ./dist or the downloaded copy")
     parser.add_argument("--update", action="store_true", help="re-download the published site before serving")
