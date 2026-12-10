@@ -231,6 +231,38 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
 
 
+class BindAddressTest(TempDirCase):
+    def bound_address(self, *options: str) -> tuple[str, int]:
+        """The address main() would listen on; stops before a socket is opened."""
+        argv = ["serve.py", "--dir", str(self.tmp), *options]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(serve, "make_server", side_effect=OSError("stop")) as make_server:
+            with self.assertRaises(SystemExit):
+                serve.main()
+        return make_server.call_args.args[:2]
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    def test_only_this_machine_can_connect_by_default(self):
+        self.assertEqual(self.bound_address(), ("127.0.0.1", serve.DEFAULT_PORT))
+
+    def test_lan_listens_on_every_interface(self):
+        self.assertEqual(self.bound_address("--lan"), ("0.0.0.0", serve.DEFAULT_PORT))
+
+    def test_lan_can_be_combined_with_port(self):
+        self.assertEqual(self.bound_address("--lan", "--port", "9000"), ("0.0.0.0", 9000))
+
+    def test_host_still_selects_a_specific_address(self):
+        self.assertEqual(self.bound_address("--host", "192.0.2.5"), ("192.0.2.5", serve.DEFAULT_PORT))
+
+    def test_lan_and_host_cannot_be_combined(self):
+        with mock.patch.object(sys, "argv", ["serve.py", "--lan", "--host", "192.0.2.5"]), mock.patch("sys.stderr"):
+            with self.assertRaises(SystemExit) as raised:
+                serve.main()
+        self.assertEqual(raised.exception.code, 2)
+
+
 class ResolveDirectoryTest(TempDirCase):
     def test_cache_from_an_older_serve_py_asks_for_an_update(self):
         cache = self.tmp / "cache"
