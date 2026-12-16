@@ -1,39 +1,37 @@
-# Logos Engine
+# LogosCalc
 
-**Scientific Computing, Reimagined for the Web.**
+A computational notebook for symbolic mathematics that runs in the browser. Python and SymPy are executed locally through WebAssembly (Pyodide), so no calculation server is needed.
 
-A powerful, privacy-first computational notebook that runs entirely in your browser. Powered by WebAssembly.
-
-🚀 **[Live Demo](https://logosengine.tosihihiroiguchigithub.workers.dev/)**
+**[Live demo](https://logosengine.tosihihiroiguchigithub.workers.dev/)**
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.13-yellow.svg)
 ![React](https://img.shields.io/badge/react-19-cyan.svg)
-![WASM](https://img.shields.io/badge/WASM-Powered-orange.svg)
+![WebAssembly](https://img.shields.io/badge/WASM-Pyodide-orange.svg)
 
 ---
 
-## Why Logos Engine?
+## Overview
 
-### 🔒 Privacy First & Offline Capable
-Logos Engine runs **100% on your device**. Thanks to Pyodide (Python compiled to WebAssembly), your code and data never leave your browser. No server connection is required for calculation, ensuring your data remains private and secure.
+### Local execution
+Your code is executed in your own browser and is not sent to a server. An internet connection is still needed to download the application, the code editor and the Python runtime (the latter two from the jsDelivr CDN).
 
-### ✨ Zero Setup
-Forget about managing Python environments, piping dependencies, or server configurations. Logos Engine delivers a full scientific stack (SymPy, NumPy, Matplotlib) instantly in any modern web browser.
+### No Python setup
+There is no Python environment to create and no package to install. SymPy and Matplotlib are loaded in the browser through Pyodide.
 
-### 🎨 Modern & Intuitive UX
-Built with **React 19** and **Tailwind CSS 4**, featuring a carefully crafted UI with:
-- **Symbol Sidebars**: Quick insertion of mathematical symbols and functions.
-- **Documentation Search**: Instant access to SymPy documentation.
-- **Variable Inspector**: Real-time tracking of defined variables.
+### User interface
+The interface is built with React 19 and Tailwind CSS 4. The sidebar provides:
+- **File explorer**: Manage multiple notebooks.
+- **Variable inspector**: View, define and delete variables.
+- **Documentation search**: Search the documentation of the available functions.
+- **Symbols and examples**: Insert common symbols, functions and sample code.
 
 ## Features
 
-- **Symbolic Mathematics**: Solve equations, differentiate, integrate, and manipulate algebraic expressions using the full power of **SymPy**.
-- **High-Quality Plotting**: Generate scientific-grade visualization with **Matplotlib**.
-- **Intelligent Notebook**: A familiar cell-based interface that supports auto-execution and comfortable editing.
-- **Persistent Sessions**: Your work is saved automatically.
-
+- **Symbolic mathematics**: Solve equations, differentiate, integrate and manipulate algebraic expressions with SymPy.
+- **Plotting**: Create plots with SymPy's plotting functions or Matplotlib.
+- **Notebook interface**: Cell-based editing with code completion.
+- **Automatic saving**: Notebooks are saved in the browser's storage.
 
 ## Usage Examples
 
@@ -43,21 +41,21 @@ Use `diff` for derivatives and `integrate` for integrals.
 ```python
 # Derivative of a composite function
 diff(sin(x**2) * exp(x), x)
-# Output: (2*x*sin(x**2) + 2*x**2*cos(x**2))*exp(x)
+# Output: 2*x*exp(x)*cos(x**2) + exp(x)*sin(x**2)
 
-# Definite Integral
+# Definite integral
 integrate(exp(-x**2), (x, -oo, oo))
 # Output: sqrt(pi)
 ```
 
 ### 2. Linear Algebra
-Perform advanced matrix operations effortlessly.
+Work with matrices.
 
 ```python
 # Eigenvalues of a matrix
 M = Matrix([[1, 2], [2, 1]])
 M.eigenvals()
-# Output: {-1: 1, 3: 1} (Eigenvalue: Multiplicity)
+# Output: {3: 1, -1: 1}  (eigenvalue: multiplicity)
 ```
 
 ### 3. Differential Equations
@@ -67,11 +65,11 @@ Solve ordinary differential equations (ODEs).
 # Solve f''(x) + 9f(x) = 0
 f = symbols('f', cls=Function)
 dsolve(f(x).diff(x, x) + 9*f(x), f(x))
-# Output: C1*sin(3*x) + C2*cos(3*x)
+# Output: Eq(f(x), C1*sin(3*x) + C2*cos(3*x))
 ```
 
-### 4. Advanced Simplification
-Simplify complex trigonometric or algebraic expressions.
+### 4. Simplification
+Simplify trigonometric or algebraic expressions.
 
 ```python
 expr = sin(x)**2 + cos(x)**2
@@ -100,10 +98,10 @@ sum(roots)
 
 ## Local Development Setup
 
-To run Logos Engine locally or contribute to development:
+To run LogosCalc from source or to contribute:
 
 ### Prerequisites
-- **Node.js**: v18+
+- **Node.js**: 20.19+ or 22.12+
 - **npm**
 
 ### Quick Start
@@ -124,11 +122,11 @@ To run Logos Engine locally or contribute to development:
 
 ## Run with Python Only (No Node.js)
 
-`serve.py` starts a local web server using only the Python standard library. There is nothing to `pip install` and Node.js is not required.
+`serve.py` starts a local web server using only the Python standard library. Neither `pip install` nor Node.js is required.
 
 ### Requirements
 - **Python 3.10+**
-- **Internet access** the first time (and whenever the browser loads the Python engine): the site files are downloaded once, and the Pyodide runtime is fetched by the browser from the jsDelivr CDN.
+- **Internet access**: `serve.py` downloads the site files on the first run, and the browser fetches the code editor and the Pyodide runtime from the jsDelivr CDN.
 
 ### Quick Start
 ```bash
@@ -138,7 +136,7 @@ python serve.py --open
 ```
 Then open `http://localhost:8300` (the `--open` flag does this for you). Stop the server with `Ctrl+C`.
 
-On the first run, `serve.py` downloads the published site into `.site-cache/` (about 70 files, a few MB). Later runs reuse that copy and start instantly.
+On the first run, `serve.py` downloads the published site into `.site-cache/` (about 70 files, a few MB). Later runs reuse that copy.
 
 ### Where the files are served from
 `serve.py` picks the first match:
@@ -181,7 +179,7 @@ python serve.py --lan
 ```
 The server prints every address it can be reached at, for example:
 ```
-Serving Logos Engine at http://localhost:8300/
+Serving LogosCalc at http://localhost:8300/
   From other devices on the network: http://192.168.1.20:8300/
 ```
 Open the printed `http://<ip>:8300/` address on the other device.
@@ -190,9 +188,9 @@ Open the printed `http://<ip>:8300/` address on the other device.
 
 | Feature | `localhost` | LAN over `http://` | LAN over `https://` |
 |---|---|---|---|
-| Notebook, SymPy, plots, saving | ✅ | ✅ | ✅ |
-| Stop a running cell **keeping your variables** | ✅ | ❌ the engine restarts and variables are lost | ✅ |
-| Copy buttons (clipboard) | ✅ | ❌ blocked by the browser | ✅ |
+| Notebook, SymPy, plots, saving | Yes | Yes | Yes |
+| Stop a running cell **keeping your variables** | Yes | No (the engine restarts and variables are lost) | Yes |
+| Copy buttons (clipboard) | Yes | No (blocked by the browser) | Yes |
 
 In short, plain HTTP on the LAN works for normal use. If you need to interrupt long computations without losing state, use HTTPS.
 
@@ -208,14 +206,14 @@ Other devices must also trust mkcert's root CA (`mkcert -CAROOT` shows where it 
 
 *Option B: self-signed certificate with OpenSSL (browsers show a warning you must accept)*
 ```bash
-openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout key.pem -out cert.pem   -subj "/CN=logos-engine" -addext "subjectAltName=DNS:localhost,IP:192.168.1.20"
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout key.pem -out cert.pem   -subj "/CN=logos-calc" -addext "subjectAltName=DNS:localhost,IP:192.168.1.20"
 python serve.py --lan --cert cert.pem --key key.pem
 ```
 Replace `192.168.1.20` with your own address (the one `serve.py` prints). Then open `https://192.168.1.20:8300/` and accept the warning once. Do not commit `key.pem`.
 
 **Firewall.** The first time Python listens on a network address, Windows asks whether to allow it. Allow access on **private networks**. On macOS and Linux, make sure the port (default `8300`) is not blocked by the firewall. If another device cannot connect, check that both are on the same network and that the printed IP address is the one of the correct network adapter.
 
-**Security.** The server has no login and serves static files only, so anyone who can reach the port can open the app. Only use `--lan` on networks you trust, never expose the port to the internet, and stop the server (`Ctrl+C`) when you are done. Notebooks live in each visitor's own browser storage; they are never uploaded to or shared through your server, and each device sees its own notebooks. Calculations run in each visitor's browser, so every device needs internet access to the jsDelivr CDN (Pyodide runtime) unless it is cached.
+**Security.** The server has no login and serves static files only, so anyone who can reach the port can open the app. Only use `--lan` on networks you trust, never expose the port to the internet, and stop the server (`Ctrl+C`) when you are done. Notebooks live in each visitor's own browser storage; they are never uploaded to or shared through your server, and each device sees its own notebooks. Calculations run in each visitor's browser, so every device needs internet access to the jsDelivr CDN (code editor and Pyodide runtime) unless those files are cached.
 
 ### Notes
 - **Interrupt support (SharedArrayBuffer):** the server sends `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers so that running code can be stopped without losing variables. Browsers only honor these on `localhost` or HTTPS (see the table above).
@@ -226,7 +224,7 @@ Replace `192.168.1.20` with your own address (the one `serve.py` prints). Then o
 - **Safari / iOS:** WebKit does not support `Cross-Origin-Embedder-Policy: credentialless`, so for those browsers the server sends `require-corp` instead. This path is covered by unit tests only; it has not been tried in a real Safari.
 - **IPv6:** `--host ::1` or `--host ::` works; `::` also accepts IPv4 clients.
 - **Tests:** `python -m unittest discover -s tests` (or `npm run test:serve`) tests the server, download and integrity logic. The HTTPS tests need `openssl` and are skipped without it.
-- **Offline use:** after the first successful load, calculations need no server round-trips, but the browser still needs the Pyodide files from the CDN unless they are cached.
+- **Offline use:** after the first successful load, calculations need no server round-trips, but the browser still needs the code editor and Pyodide files from the CDN unless they are cached.
 - **Port already in use:** pass another port with `--port`.
 - **Download failed:** check your connection and proxy settings, or build locally with `npm install && npm run build` and rerun `python serve.py`.
 - **Reset:** delete the `.site-cache/` folder to force a fresh download.
@@ -235,9 +233,9 @@ Replace `192.168.1.20` with your own address (the one `serve.py` prints). Then o
 
 - **Core**: TypeScript, WebAssembly (WASM)
 - **Frontend**: React 19, Vite, Tailwind CSS 4
-- **Conversion**: Pyodide (CPython 3.13 port to WASM)
+- **Python runtime**: Pyodide (CPython 3.13 compiled to WebAssembly)
 - **Math Engine**: SymPy (Python)
-- **Rendering**: KaTeX (LaTeX rendering), Canvas API
+- **Rendering**: KaTeX (math), Matplotlib (plots)
 
 ## License
 
@@ -245,4 +243,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Disclaimer
 
-This software is provided "AS IS" without warranty of any kind. Users use this software at their own risk. For critical applications, please ensure verification by experts.
+This software is provided "as is", without warranty of any kind. Use it at your own risk. For critical applications, have the results verified by a qualified expert.

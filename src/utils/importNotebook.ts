@@ -2,7 +2,7 @@ import { randomUUID } from './uuid';
 import type { Cell, Output } from '../types';
 
 /**
- * Turns untrusted imported data (LogosEngine JSON or a Jupyter .ipynb) into safe cells.
+ * Turns untrusted imported data (LogosCalc JSON or a Jupyter .ipynb) into safe cells.
  * Nothing from the file is trusted: every field is checked and unknown fields are dropped.
  */
 

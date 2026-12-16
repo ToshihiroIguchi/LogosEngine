@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve Logos Engine with nothing but the Python standard library (no Node.js needed).
+"""Serve LogosCalc with nothing but the Python standard library (no Node.js needed).
 
 Where the files come from, in order of preference:
   1. --dir PATH            an explicit directory containing index.html
@@ -222,7 +222,7 @@ def lan_addresses() -> list[str]:
 
 def fetch(url: str) -> bytes | None:
     """Download ``url``; None means the server says it does not exist (any 4xx except 408/429). Transient failures are retried."""
-    request = urllib.request.Request(url, headers={"User-Agent": "logos-engine-serve.py"})
+    request = urllib.request.Request(url, headers={"User-Agent": "logos-calc-serve.py"})
     for attempt in range(FETCH_RETRIES + 1):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
@@ -271,7 +271,7 @@ def download_site(target: Path) -> None:
     The copy replaces ``target`` only after the whole download succeeded, and a SHA-256
     manifest is written next to it so later runs can detect modified files.
     """
-    print(f"Downloading Logos Engine from {SITE_URL} ...")
+    print(f"Downloading LogosCalc from {SITE_URL} ...")
     staging = target.with_name(target.name + ".tmp")
     backup = target.with_name(target.name + ".old")
     shutil.rmtree(staging, ignore_errors=True)
@@ -562,7 +562,7 @@ def resolve_directory(args: argparse.Namespace) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Serve Logos Engine using only Python.")
+    parser = argparse.ArgumentParser(description="Serve LogosCalc using only Python.")
     address = parser.add_mutually_exclusive_group()
     address.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     address.add_argument("--lan", dest="host", action="store_const", const="0.0.0.0", help="let other devices on the network connect (same as --host 0.0.0.0)")
@@ -607,7 +607,7 @@ def main() -> None:
     loopback = args.host in ("127.0.0.1", "::1")
     shown_host = "localhost" if wildcard or loopback else format_host(args.host)
     url = f"{scheme}://{shown_host}:{port}/"
-    print(f"Serving Logos Engine at {url}")
+    print(f"Serving LogosCalc at {url}")
     if wildcard:
         addresses = lan_addresses()
         for ip in addresses:

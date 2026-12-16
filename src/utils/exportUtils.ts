@@ -95,7 +95,7 @@ export function convertToJupyterNotebook(state: NotebookState, options: ExportOp
         metadata: {
             kernelspec: KERNEL_SPEC,
             language_info: LANGUAGE_INFO,
-            "logos_engine": {
+            "logos_calc": {
                 "version": "1.0.0",
                 "export_strategy": "code_only"
             }
@@ -203,7 +203,7 @@ function convertOutputs(outputs: any[], executionCount?: number): CodeCellOutput
 
 function createSetupCell(): ICodeCell {
     const setupCode = [
-        "# LogosEngine Export: Environment Setup",
+        "# LogosCalc Export: Environment Setup",
         "",
         "# 1. Core Imports",
         "import sympy",
@@ -220,7 +220,7 @@ function createSetupCell(): ICodeCell {
         "# 3. Initialize Printing",
         "init_printing()",
         "",
-        "# 4. Define Default Symbols (Standard LogosEngine Context)",
+        "# 4. Define Default Symbols (Standard LogosCalc Context)",
         "x, y, z, t = symbols('x y z t')"
     ].join('\n');
 
@@ -239,7 +239,7 @@ function createSetupCell(): ICodeCell {
 // --- Syntax Transpilation ---
 
 /**
- * Transpiles LogosEngine specific syntax to standard Python/SymPy.
+ * Transpiles LogosCalc specific syntax to standard Python/SymPy.
  * Main target: `solve(x=1)` -> `solve(Eq(x, 1))`
  * Ignores comments and string literals.
  */

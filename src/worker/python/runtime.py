@@ -1,4 +1,4 @@
-"""LogosEngine runtime: cell execution, error reporting, docs, completions, variables.
+"""LogosCalc runtime: cell execution, error reporting, docs, completions, variables.
 
 Executed inside Pyodide after preprocess.py, in the same global namespace.
 The core import list in CORE_SYMPY_IMPORTS is substituted by the worker.
