@@ -151,7 +151,7 @@ export function usePyodide(onEngineReset?: () => void) {
                         initWorkerRef.current?.();
                         return;
                     case 'PROFILE':
-                        console.groupCollapsed('Logos Engine startup profile');
+                        console.groupCollapsed('LogosCalc startup profile');
                         console.table(data.timings);
                         console.groupEnd();
                         return;

@@ -38,7 +38,7 @@ describe('normalizeOutput', () => {
     });
 });
 
-describe('normalizeImportedNotebook (LogosEngine JSON)', () => {
+describe('normalizeImportedNotebook (LogosCalc JSON)', () => {
     it('rejects data without cells', () => {
         expect(() => normalizeImportedNotebook({})).toThrow(/cells/);
         expect(() => normalizeImportedNotebook({ cells: [] })).toThrow(/No cells/);

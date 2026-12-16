@@ -1,6 +1,6 @@
 /*
  * Makes the page cross-origin isolated on hosts that cannot send COOP/COEP headers
- * (for example GitHub Pages). Isolation enables SharedArrayBuffer, which LogosEngine uses to
+ * (for example GitHub Pages). Isolation enables SharedArrayBuffer, which LogosCalc uses to
  * interrupt running Python code without restarting the engine. Without it the engine still
  * works; Stop then falls back to restarting it.
  *

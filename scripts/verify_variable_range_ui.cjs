@@ -26,7 +26,7 @@ async function runInvestigation() {
         page = await browser.newPage();
         await page.setViewport({ width: 1280, height: 850 });
 
-        console.log('1. Navigating to LogosEngine...');
+        console.log('1. Navigating to LogosCalc...');
         await page.goto(URL, { waitUntil: 'networkidle0', timeout: 30000 });
 
         // Wait for Pyodide engine to be ready

@@ -1,5 +1,5 @@
 /*
- * LogosEngine NotebookContext
+ * LogosCalc NotebookContext
  * Notebook state is split over three contexts so a keystroke in one cell does not re-render
  * every cell: stable actions, low-frequency engine status, and the changing data.
  */

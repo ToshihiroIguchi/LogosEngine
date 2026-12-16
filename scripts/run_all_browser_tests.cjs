@@ -23,7 +23,7 @@ function recordResult(category, testName, passed, details = '') {
 
 async function runTestSuite() {
     console.log('====================================================');
-    console.log('🚀 Starting Comprehensive Browser Test Suite for LogosEngine');
+    console.log('🚀 Starting Comprehensive Browser Test Suite for LogosCalc');
     console.log(`URL: ${URL}`);
     console.log('====================================================\n');
 
@@ -83,7 +83,7 @@ async function runTestSuite() {
         recordResult('Suite 1', 'Pyodide WASM Engine Ready', true, 'Status badge showed Ready (Phase 1 & 2 complete)');
 
         // 1-3. Startup Profile log
-        const hasProfileLog = consoleLogs.some(l => l.includes('Logos Engine Startup Profile') || l.includes('Worker:'));
+        const hasProfileLog = consoleLogs.some(l => l.includes('LogosCalc startup profile') || l.includes('Worker:'));
         recordResult('Suite 1', 'Startup Profile in Console', hasProfileLog, 'Worker & profile logs detected');
 
         // 1-4. Disclaimer Modal (Legal Notice & Risk)

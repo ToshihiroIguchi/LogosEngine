@@ -65,7 +65,7 @@ export const MainContainer: React.FC = () => {
                 const data = JSON.parse(e.target?.result as string);
                 void importNotebook(data, file.name);
             } catch {
-                alert('Failed to parse the file. Please choose a LogosEngine JSON export or a Jupyter (.ipynb) notebook.');
+                alert('Failed to parse the file. Please choose a LogosCalc JSON export or a Jupyter (.ipynb) notebook.');
             }
         };
         reader.onerror = () => alert('Failed to read the file.');

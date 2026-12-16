@@ -1,4 +1,4 @@
-"""LogosEngine syntax sugar: `^` exponentiation and `solve(x + 1 = 0)` equations.
+"""LogosCalc syntax sugar: `^` exponentiation and `solve(x + 1 = 0)` equations.
 
 The rewrite is position based: only the exact source ranges of the rewritten
 tokens are replaced, every other character (spacing, f-strings, line
