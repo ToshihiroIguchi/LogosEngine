@@ -1,10 +1,16 @@
 name: CI
 
 # The checks for pull requests. The deploy workflow calls this workflow before it publishes, so
-# both run exactly the same steps. Nothing is deployed from here.
+# both run the same steps, except that the deploy may leave some operating systems out of the
+# serve.py tests (see serve_os). Nothing is deployed from here.
 on:
   pull_request:
   workflow_call:
+    inputs:
+      serve_os:
+        description: JSON list of runner labels for the serve.py tests. Empty means all of them.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -58,12 +64,13 @@ jobs:
           path: './dist'
 
   # serve.py has platform-specific code (Windows port handling and junctions), so its tests run
-  # on every operating system. They need Python and Node.js only, no npm packages.
+  # on every operating system for pull requests. They need Python and Node.js only, no npm packages.
+  # Callers can pass serve_os to run them on fewer systems (pull_request runs have no inputs).
   serve-tests:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.serve_os || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout

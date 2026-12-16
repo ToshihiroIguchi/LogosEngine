@@ -15,9 +15,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Lint and all tests, shared with the pull request workflow
+  # Lint and all tests, shared with the pull request workflow. The macOS serve.py tests are left
+  # out here: hosted macOS runners are often not available, and a job that never starts would
+  # block the deploy. Pull requests still run them before anything is merged.
   checks:
     uses: ./.github/workflows/ci.yml
+    with:
+      serve_os: '["ubuntu-latest", "windows-latest"]'
 
   deploy:
     needs: checks
